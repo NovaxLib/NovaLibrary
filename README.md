@@ -1,11 +1,11 @@
-# Nova UI
+# Nova UI (NovaLibrary)
 
 A touch-first UI library for Roblox with an iOS / ColorOS look, built for phones: edge-swipe to open, a pocket-size bubble, a built-in **Quick Access** picker, DPI + window size controls, config saving and a Rayfield-compatible API.
 
 ## Install
 
 ```lua
-local Nova = loadstring(game:HttpGet("https://raw.githubusercontent.com/USER/NovaUI/main/NovaLib.lua"))()
+local Nova = loadstring(game:HttpGet("https://raw.githubusercontent.com/NovaxLib/NovaLibrary/main/NovaLib.lua"))()
 ```
 
 Safer for production (pin a version, with a fallback mirror):
@@ -22,8 +22,8 @@ local function load(urls)
 	error("Nova UI: could not download the library")
 end
 local Nova = load({
-	"https://cdn.jsdelivr.net/gh/USER/NovaUI@v1.1.0/NovaLib.lua",
-	"https://raw.githubusercontent.com/USER/NovaUI/v1.1.0/NovaLib.lua",
+	"https://cdn.jsdelivr.net/gh/NovaxLib/NovaLibrary@v1.1.0/NovaLib.lua",
+	"https://raw.githubusercontent.com/NovaxLib/NovaLibrary/v1.1.0/NovaLib.lua",
 })
 ```
 
@@ -53,7 +53,9 @@ Every shortcut uses its **name as the flag**, so saving / loading works without 
 | Long form | `tab:AddToggle({ Name = "God mode", Default = false, Flag = "god", Quick = true, Callback = cb })` |
 | Rayfield | `tab:CreateToggle({ Name = "God mode", CurrentValue = false, Flag = "god", Callback = cb })` |
 
-Handles work with `h.Set(v)` **and** `h:Set(v)`, and expose `.CurrentValue` like Rayfield.
+Handles work with `h.Set(v)` **and** `h:Set(v)`, and expose `.CurrentValue` like Rayfield. Every handle has `h:Get()`, `h:Set(v)`, `h:SetVisible(b)` and `h:Destroy()`.
+
+Rayfield names are accepted too: `CreateWindow{Name, Theme, ToggleUIKeybind, ConfigurationSaving}`, `CreateTab`, `CreateSection`, `CreateSlider{Range, Increment}`, `CreateDropdown{CurrentOption, MultipleOptions}`.
 
 ## Shortcuts (on a tab or a section)
 
@@ -85,7 +87,7 @@ Nova:CreateWindow({
 	Mode = "Dark",                 -- "Dark" | "Light"
 	Accent = Color3.fromRGB(10,132,255),
 	ToggleKey = Enum.KeyCode.RightShift,  -- false to disable
-	ShowFPS = true, AutoOpen = true, Protect = false,
+	ShowFPS = true, AutoOpen = true, AutoLoad = true, Protect = false,  -- Protect uses gethui
 	ConfigFolder = "MyHub",
 	ConfigurationSaving = { Enabled = true, FolderName = "MyHub", FileName = "main" }, -- Rayfield style auto save
 	Quick = { rows = 7 },           -- Quick Access defaults
@@ -99,6 +101,10 @@ Nova:CreateWindow({
 | `:Tab(name)` / `:CreateTab(name)` | returns a tab |
 | `:Notify(title, body, seconds, type)` or `:Notify{Title,Body,Duration,Type}` | type: `success` `error` `warn` `info` |
 | `:Open() :Close() :Minimize() :Toggle() :Destroy()` | |
+| `:SelectTab(x)` | switch to a tab |
+| `:SetTitle(text)` | change the window title |
+| `:SetAutoConfig(name)` | choose the auto-saved config |
+| `:OnDestroy(fn)` | run `fn` when the window is destroyed |
 | `:SaveConfig(n) :LoadConfig(n) :DeleteConfig(n) :ListConfigs()` | |
 | `:LoadConfiguration()` | load the auto config and start auto-saving |
 | `:SetStyle() :SetMode() :SetAccent() :SetWindowSize(pct) :SetDPI(pct)` | |
@@ -115,10 +121,10 @@ Drag vertically on the white line at the screen edge: a centered picker appears,
 
 ## Publish your own copy
 
-1. Create a GitHub repo (e.g. `NovaUI`), upload `NovaLib.lua`, `README.md`, `LICENSE` and `examples/`.
-2. Raw link: `https://raw.githubusercontent.com/<you>/NovaUI/main/NovaLib.lua`
-3. Make a release tag (`v1.1.0`). CDN link, cached and fast: `https://cdn.jsdelivr.net/gh/<you>/NovaUI@v1.1.0/NovaLib.lua`
-4. Replace `USER` in the README and examples with your username.
+1. Fork or create a GitHub repo and upload `NovaLib.lua`, `README.md` and a `LICENSE` file (the library is MIT).
+2. Raw link: `https://raw.githubusercontent.com/<you>/<repo>/main/NovaLib.lua`
+3. Make a release tag (`v1.1.0`). CDN link, cached and fast: `https://cdn.jsdelivr.net/gh/<you>/<repo>@v1.1.0/NovaLib.lua`
+4. Replace `NovaxLib/NovaLibrary` in the README and your scripts with your own user and repo.
 5. Always tell people to pin a tag instead of `main`: people who load remote code trust you not to change it silently.
 
 ## Notes
@@ -126,3 +132,4 @@ Drag vertically on the white line at the screen edge: a centered picker appears,
 - One window per script (creating another destroys the first).
 - Needs `game:HttpGet` + `loadstring` (executors). Config files need `writefile`; without it configs stay in memory.
 - Rayfield's loading screen, key system and icons are accepted and ignored.
+
