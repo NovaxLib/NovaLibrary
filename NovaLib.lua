@@ -1756,22 +1756,52 @@ function Nova.CreateWindow(a, b)
 
 	local qsClose
 
-	-- While the picker is open the finger belongs to it: freeze the game camera so the
-	-- same touch cannot rotate it. The previous camera type is restored on release.
+	-- While the picker is open the camera must not ROTATE, but it must keep FOLLOWING the
+	-- character. The default camera script is paused (Scriptable) and we place the camera
+	-- ourselves every frame: same rotation and distance as when the picker opened, focus
+	-- tracking the camera subject. On release the default camera takes over from where we are.
 	local camLock
-	local function lockCam()
-		if camLock then return end
-		local c = Workspace.CurrentCamera
-		if not c or c.CameraType == Enum.CameraType.Scriptable then return end
-		camLock = { cam = c, kind = c.CameraType }
-		c.CameraType = Enum.CameraType.Scriptable
-	end
+	local CAM_STEP = "NovaUI_CamHold"
 	local function unlockCam()
 		local l = camLock
 		if not l then return end
 		camLock = nil
+		pcall(function() RunService:UnbindFromRenderStep(CAM_STEP) end)
 		pcall(function()
-			if l.cam and l.cam.Parent then l.cam.CameraType = l.kind end
+			if l.cam and l.cam.Parent then
+				if l.cam.CameraType == Enum.CameraType.Scriptable then l.cam.CameraType = l.kind end
+			end
+		end)
+	end
+	local function lockCam()
+		if camLock then return end
+		local c = Workspace.CurrentCamera
+		if not c or c.CameraType == Enum.CameraType.Scriptable then return end
+		local subj = c.CameraSubject
+		local part
+		if subj and subj:IsA("Humanoid") then
+			part = subj.RootPart
+		elseif subj and subj:IsA("BasePart") then
+			part = subj
+		end
+		if not part then return end -- nothing to follow: leave the camera alone
+		local cf = c.CFrame
+		local l = {
+			cam = c, kind = c.CameraType, part = part,
+			off = c.Focus.Position - part.Position,
+			rot = cf.Rotation,
+			dist = (cf.Position - c.Focus.Position).Magnitude,
+		}
+		camLock = l
+		c.CameraType = Enum.CameraType.Scriptable
+		c.CFrame = cf
+		pcall(function() RunService:UnbindFromRenderStep(CAM_STEP) end)
+		RunService:BindToRenderStep(CAM_STEP, Enum.RenderPriority.Camera.Value + 1, function()
+			if camLock ~= l then return end
+			if not l.part or not l.part.Parent then return end
+			local focus = l.part.Position + l.off
+			c.CFrame = CFrame.new(focus - l.rot.LookVector * l.dist) * l.rot
+			c.Focus = CFrame.new(focus)
 		end)
 	end
 
