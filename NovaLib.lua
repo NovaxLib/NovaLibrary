@@ -92,12 +92,20 @@ local M = {
 	rayMsStill = 8.0,         -- ms/frame burst right after the view stops (repaint finishes in a few frames)
 	limitMs = 16,             -- governor: if a moving frame costs more than this on average for ~1.5 s, real glass turns itself off
 	blendMoving = 0.6, blendStill = 0.7,
+	geoVer = 0, geoStamp = 0,
+	tune = {
+		refract = 1.1, zoom = 0.96, ripple = 2.2, aberration = 0.06,   -- liquid lens
+		fresnel = 0.2, glare = 0.45, lightX = -0.62, lightY = -0.78,   -- rim light
+		depthK = 0.3,             -- lens depth as a fraction of the short side (cap 44 px at the default)
+		pixels = 1500,            -- image pixel budget per pane (quality)
+		live = true, idleMs = 1.0, -- keep refreshing while the view is still (real time), ms/frame of rays
+		tint = 0.28,              -- opacity of the dark tint behind the text (0 = none)
+		ctl = 70,                 -- how transparent buttons/toggles/cards are (0..100)
+		gloss = 100, edge = 100,  -- liquid gloss on controls, edge light strength (percent)
+	},
 	panes = {}, onChange = function() end, styleOn = function() return true end,
 }
-local CFG = {
-	refract = 1.1, zoom = 0.96, ripple = 2.2, aberration = 0.06,
-	fresnel = 0.2, glare = 0.45, lightX = -0.62, lightY = -0.78,
-}
+local CFG = M.tune
 local floor, sqrt, abs, sin, cos = math.floor, math.sqrt, math.abs, math.sin, math.cos
 local function smooth(t) return t * t * (3 - 2 * t) end
 
@@ -323,22 +331,30 @@ local function build(p)
 	local W, H = floor(sz.X + 0.5), floor(sz.Y + 0.5)
 	if W < 24 or H < 16 then return false end
 	local minD = math.min(W, H)
-	local P = { W = W, H = H, R = radiusPx(obj, minD), T = math.clamp(minD * 0.3, 8, 44),
-		cell = math.max(4, math.ceil(math.max(W, H) / 56)), S = math.clamp(math.ceil(math.sqrt(W * H / 1500)), 3, 12) }
+	local P = { W = W, H = H, R = radiusPx(obj, minD), T = math.clamp(minD * CFG.depthK, 8, 44 * CFG.depthK / 0.3),
+		cell = math.max(4, math.ceil(math.max(W, H) / 56)), S = math.clamp(math.ceil(math.sqrt(W * H / CFG.pixels)), 2, 14) }
 	local ok, G = pcall(newGeometry, P)
 	if not ok then return false end
-	local ok2, e = pcall(function() return AssetService:CreateEditableImage({ Size = Vector2.new(G.ow, G.oh) }) end)
-	if not ok2 or not e then M.supported = false; return false end
-	destroyImage(p)
-	p.G, p.ei, p.W, p.H = G, e, W, H
-	p.buf = buffer.create(G.ow * G.oh * 4)
-	local b = p.buf
-	for o = 0, G.n * 4 - 4, 4 do buffer.writeu32(b, o, 0) end
-	p.write = function(off, v) buffer.writeu32(b, off, v) end
-	local img = Instance.new("ImageLabel")
-	img.Name = "RealGlass"; img.BackgroundTransparency = 1; img.Size = UDim2.fromScale(1, 1); img.ZIndex = -1; img.Active = false
-	img.BorderSizePixel = 0; img.ImageContent = Content.fromObject(e); img.Parent = obj
-	p.img = img
+	local keep = p.G and p.ei and p.G.ow == G.ow and p.G.oh == G.oh and p.gw == G.gw and p.gh == G.gh
+	if keep then
+		p.G, p.W, p.H = G, W, H
+	else
+		local ok2, e = pcall(function() return AssetService:CreateEditableImage({ Size = Vector2.new(G.ow, G.oh) }) end)
+		if not ok2 or not e then M.supported = false; return false end
+		destroyImage(p)
+		p.G, p.ei, p.W, p.H = G, e, W, H
+		p.buf = buffer.create(G.ow * G.oh * 4)
+		local b = p.buf
+		for o = 0, G.n * 4 - 4, 4 do buffer.writeu32(b, o, 0) end
+		p.write = function(off, v) buffer.writeu32(b, off, v) end
+		local img = Instance.new("ImageLabel")
+		img.Name = "RealGlass"; img.BackgroundTransparency = 1; img.Size = UDim2.fromScale(1, 1); img.ZIndex = -1; img.Active = false
+		img.BorderSizePixel = 0; img.ImageContent = Content.fromObject(e); img.Parent = obj
+		p.img = img
+	end
+	p.geoVer = M.geoVer
+	p.frostVer = -1
+	if keep then return true end
 	local gw, gh = G.gw, G.gh
 	p.gw, p.gh, p.total = gw, gh, gw * gh
 	local total = p.total
@@ -366,7 +382,7 @@ local function build(p)
 	p.accX, p.accY = 0, 0
 	p.settle, p.movingFrames = total * 2, 0
 	p.lastIdle = os.clock()
-	p.frostVer = -1
+	p.act = 1
 	p.lastPos = nil
 	p.sizeSince = nil
 	return true
@@ -402,6 +418,7 @@ local function doPane(p, cam, share)
 		else
 			p.sizeSince = nil
 		end
+		if p.geoVer ~= M.geoVer and os.clock() - M.geoStamp > 0.2 then if not build(p) then return false end end
 		local G = p.G
 		local gw, gh, total = p.gw, p.gh, p.total
 		local W, H = math.max(1, sz.X), math.max(1, sz.Y)
@@ -422,21 +439,36 @@ local function doPane(p, cam, share)
 				p.nstale = shiftGrid(p.grid, p.tmp, gw, gh, nx, ny, p.stale, p.nstale)
 			end
 			p.lastCF, p.lastPos, p.movingFrames, p.settle = cf, pos, 6, total * 2
-		elseif p.settle == 0 and p.movingFrames == 0 and os.clock() - p.lastIdle > 1 then
-			p.lastIdle, p.settle = os.clock(), total * 2
 		end
 		p.lastW = W
 		local fv = M.frost
 		local dirty = p.frostVer ~= FROST_VER
-		if not (p.settle == 0 and p.movingFrames == 0 and not dirty) then
+		local idle = p.settle == 0 and p.movingFrames == 0
+		p.frameN = (p.frameN or 0) + 1
+		local liveStep, work = false, true
+		if idle and not dirty then
+			if CFG.live then
+				-- real time while the view is still: a rolling slice of rays every frame. A static scene (little change)
+				-- is polled every 4th frame, so it costs almost nothing, and speeds up the moment something moves.
+				if (p.act or 1) < 0.25 and p.frameN % 4 ~= 0 then work = false else liveStep = true end
+			elseif os.clock() - p.lastIdle > 1 then
+				p.lastIdle, p.settle = os.clock(), total * 2
+				idle = false
+			else
+				work = false
+			end
+		end
+		if work then
 			local moving = p.movingFrames > 0
-			if moving then p.movingFrames = p.movingFrames - 1; mv = true end
-			local tEnd = os.clock() + (moving and M.rayMsMoving or M.rayMsStill) * share / 1000
-			local bl = moving and M.blendMoving or M.blendStill
-			local n = 0
+			if moving then p.movingFrames = p.movingFrames - 1 end
+			if moving or (liveStep and (p.act or 1) >= 0.25) then mv = true end
+			local ms = moving and M.rayMsMoving or (liveStep and CFG.idleMs or M.rayMsStill)
+			local tEnd = os.clock() + ms * share / 1000
+			local bl = moving and M.blendMoving or (liveStep and 0.55 or M.blendStill)
+			local n, dsum = 0, 0
 			local grid, stale = p.grid, p.stale
 			local order, norder = p.order, p.norder
-			while n < total and (p.settle > 0 or moving) do
+			while n < total and (p.settle > 0 or moving or liveStep) do
 				local c
 				local wasStale = p.nstale > 0
 				if wasStale then c = stale[p.nstale] - 1; p.nstale = p.nstale - 1
@@ -445,15 +477,20 @@ local function doPane(p, cam, share)
 				local i = c + 1
 				local r, g, b = sampleWorld(cam, pos.X + gx * cellW, pos.Y + gy * cellH)
 				local k = wasStale and 1 or bl
-				grid.r[i], grid.g[i], grid.b[i] = grid.r[i] + (r - grid.r[i]) * k, grid.g[i] + (g - grid.g[i]) * k, grid.b[i] + (b - grid.b[i]) * k
+				local o = grid.r[i]
+				dsum = dsum + abs(r - o)
+				grid.r[i], grid.g[i], grid.b[i] = o + (r - o) * k, grid.g[i] + (g - grid.g[i]) * k, grid.b[i] + (b - grid.b[i]) * k
 				n = n + 1
 				if n % 6 == 0 and os.clock() > tEnd then break end
 			end
+			if liveStep and n > 0 then p.act = (p.act or 1) * 0.7 + (dsum / n) * 0.3 end
 			p.settle = math.max(0, p.settle - n)
 			p.prevDir = cam:ViewportPointToRay(center.X, center.Y).Direction
-			rebuild(G, fv > 0.01 and frostGrid(p, fv) or p.grid, p.write)
-			p.ei:WritePixelsBuffer(Vector2.zero, Vector2.new(G.ow, G.oh), p.buf)
-			p.frostVer = FROST_VER
+			if not (liveStep and not dirty and (p.act or 1) < 0.25 and p.frameN % 8 ~= 0) then
+				rebuild(G, fv > 0.01 and frostGrid(p, fv) or p.grid, p.write)
+				p.ei:WritePixelsBuffer(Vector2.zero, Vector2.new(G.ow, G.oh), p.buf)
+				p.frostVer = FROST_VER
+			end
 		end
 	return mv
 end
@@ -508,6 +545,12 @@ function M.attach(obj)
 		end)
 	end
 	return p
+end
+-- live tuning from Settings. geo = true when the lens must be re-baked (refraction, depth, zoom, ripple, quality...)
+function M.set(key, v, geo)
+	M.tune[key] = v
+	if geo then M.geoVer = M.geoVer + 1; M.geoStamp = os.clock() end
+	if key == "tint" or key == "ctl" or key == "gloss" or key == "edge" then pcall(M.onChange, M.active()) end
 end
 function M.setFrost(f) M.frost = math.clamp(f, 0, 1); FROST_VER = FROST_VER + 1 end
 function M.setEnabled(b)
@@ -779,10 +822,17 @@ function Nova.CreateWindow(a, b)
 		-- real glass is drawing the backdrop: the simulated tint steps back so the refraction shows through
 		-- (dark tint kept so text stays readable). When real glass is off/unavailable the simulated values above stay.
 		if cfg.style == "Glass" and RGE.active() then
-			local d = cfg.mode == "Dark"
-			Th.winA = d and 0.5 or 0.55
-			Th.pillA = d and 0.42 or 0.5
-			Th.boxA = d and 0.45 or 0.5
+			local tn = RGE.tune.tint
+			Th.winA = 1 - tn
+			Th.pillA = 1 - math.min(1, tn + 0.08)
+			Th.boxA = 1 - math.min(1, tn + 0.08)
+		end
+		-- controls: more transparent so the liquid glass behind shows through them (Settings > Liquid glass)
+		if cfg.style == "Glass" then
+			local c = RGE.tune.ctl / 100
+			Th.wellA = 0.80 + 0.19 * c
+			Th.cardA = 0.86 + 0.13 * c
+			Th.segA = 0.5 + 0.35 * c
 		end
 	end
 	RGE.styleOn = function() return cfg.style == "Glass" end
@@ -1008,8 +1058,30 @@ function Nova.CreateWindow(a, b)
 			Name = "GlassEdge", Thickness = 1.2, Transparency = 0.3, Color = WHITE,
 			ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = obj,
 		})
+		gOn(edge, "Thickness", function() return (mode == "group" and 1.5 or 1.2) * RGE.tune.edge / 100 end)
 		new("UIGradient", { Rotation = 45, Transparency = NumberSequence.new({ NSK(0, 0), NSK(0.45, 0.72), NSK(0.55, 0.72), NSK(1, 0.15) }), Parent = edge })
 		gOn(edge, "Enabled", isGlass)
+		if akey and mode ~= "group" then
+			-- liquid gloss: a soft light that pools in the top-left of every control, adjustable in Settings
+			local gl = new("Frame", {
+				Name = "GlassGloss", Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BorderSizePixel = 0, Active = false, ZIndex = 0, Parent = obj,
+			})
+			if typeof(rkey) == "UDim" then
+				new("UICorner", { CornerRadius = rkey, Parent = gl })
+			elseif rkey then
+				local c = new("UICorner", { Parent = gl })
+				bind(c, "CornerRadius", rkey)
+			else
+				new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = gl })
+			end
+			local gg = new("UIGradient", { Rotation = 35, Parent = gl })
+			gOn(gg, "Transparency", function()
+				local k = RGE.tune.gloss / 100
+				local function tt(x) return math.clamp(1 - (1 - x) * k, 0, 1) end
+				return NumberSequence.new({ NSK(0, tt(0.72)), NSK(0.4, tt(0.95)), NSK(0.7, tt(1)), NSK(1, tt(0.9)) })
+			end)
+			gOn(gl, "Visible", isGlass)
+		end
 		if mode == "frame" then
 			local g = new("UIGradient", { Name = "GlassSheen", Rotation = 90, Color = ColorSequence.new(WHITE, Color3.new(0.84, 0.88, 0.96)), Parent = obj })
 			gOn(g, "Enabled", isGlass)
@@ -1028,6 +1100,7 @@ function Nova.CreateWindow(a, b)
 			end
 			new("UIGradient", { Rotation = 90, Transparency = NumberSequence.new({ NSK(0, 0.78), NSK(0.3, 0.92), NSK(1, 0.97) }), Parent = ov })
 			local glow = new("UIStroke", { Thickness = 1.5, Color = WHITE, Transparency = 0.7, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = ov })
+			gOn(glow, "Thickness", function() return 1.5 * RGE.tune.edge / 100 end)
 			new("UIGradient", { Rotation = 90, Transparency = NumberSequence.new({ NSK(0, 0.1), NSK(0.5, 0.9), NSK(1, 0.45) }), Parent = glow })
 			gOn(ov, "Visible", isGlass)
 		end
@@ -3161,10 +3234,11 @@ function Nova.CreateWindow(a, b)
 		end
 
 		do
+			local glassSec
 			-- appearance --------------------------------------------------------
 			local a = Section(Q, "Appearance")
 			Segmented(a, { Options = { "Glass", "iOS", "ColorOS" }, Default = cfg.style, Flag = "_nova.style2",
-				Callback = function(n) cfg.style = n; buildTheme(); applyTheme(true) end })
+				Callback = function(n) cfg.style = n; buildTheme(); applyTheme(true); if glassSec then glassSec.wrap.Visible = n == "Glass" end end })
 			Segmented(a, { Options = { "Dark", "Light" }, Default = cfg.mode, Flag = "_nova.mode",
 				Callback = function(n) cfg.mode = n; buildTheme(); applyTheme(true) end })
 			local accentPicker = ColorPicker(a, { Name = "Accent color", Default = Th.accent,
@@ -3172,10 +3246,39 @@ function Nova.CreateWindow(a, b)
 			regFlag("_nova.accent", "color", function() return cfg.accent end, function(c) accentPicker.Set(c) end)
 			Slider(a, { Name = "Transparency", Min = 0, Max = 40, Default = 4, Step = 1, Suffix = "%", Flag = "_nova.transparency",
 				Callback = function(v) win.BackgroundTransparency = v / 100 end })
-			Toggle(a, { Name = "Real glass (window + Quick Access)", Default = true, Flag = "_nova.realGlass",
+
+			-- liquid glass (only shown while the Glass style is on) ---------------
+			glassSec = Section(Q, "Liquid glass")
+			glassSec.wrap.Visible = cfg.style == "Glass"
+			local resetters = {}
+			local function GS(name, min, max, def, step, suffix, flag, apply, geo)
+				local o = Slider(glassSec, { Name = name, Min = min, Max = max, Default = def, Step = step, Suffix = suffix or "", Flag = "_nova.g_" .. flag,
+					Callback = function(v) apply(v); end })
+				resetters[#resetters + 1] = function() o.Set(def) end
+				return o
+			end
+			Toggle(glassSec, { Name = "Real glass (window + Quick Access)", Default = true, Flag = "_nova.realGlass",
 				Callback = function(v) RGE.setEnabled(v) end })
-			Slider(a, { Name = "Glass frost", Min = 0, Max = 100, Default = 60, Step = 5, Suffix = "%", Flag = "_nova.glassFrost",
-				Callback = function(v) RGE.setFrost(v / 100) end })
+			Toggle(glassSec, { Name = "Live update while still (real time)", Default = true, Flag = "_nova.g_live",
+				Callback = function(v) RGE.set("live", v) end })
+			GS("Frost (icy blur)", 0, 100, 60, 5, "%", "frost", function(v) RGE.setFrost(v / 100) end)
+			GS("Refraction strength", 0, 200, 110, 5, "%", "refract", function(v) RGE.set("refract", v / 100, true) end)
+			GS("Lens depth", 40, 200, 100, 5, "%", "depth", function(v) RGE.set("depthK", 0.3 * v / 100, true) end)
+			GS("Lens zoom", 85, 105, 96, 1, "%", "zoom", function(v) RGE.set("zoom", v / 100, true) end)
+			GS("Liquid ripple", 0, 6, 2.2, 0.2, "", "ripple", function(v) RGE.set("ripple", v, true) end)
+			GS("Color split (rim)", 0, 20, 6, 1, "%", "aber", function(v) RGE.set("aberration", v / 100, true) end)
+			GS("Rim light", 0, 200, 100, 10, "%", "rim", function(v) RGE.set("fresnel", 0.2 * v / 100, true); RGE.set("glare", 0.45 * v / 100, true) end)
+			GS("Edge glow", 0, 200, 100, 10, "%", "edge", function(v) RGE.set("edge", v) end)
+			GS("Window tint", 0, 80, 28, 2, "%", "tint", function(v) RGE.set("tint", v / 100) end)
+			GS("Control transparency", 0, 100, 70, 5, "%", "ctl", function(v) RGE.set("ctl", v) end)
+			GS("Control gloss", 0, 200, 100, 10, "%", "gloss", function(v) RGE.set("gloss", v) end)
+			Segmented(glassSec, { Options = { "Low", "Balanced", "High" }, Default = "Balanced", Flag = "_nova.g_quality",
+				Callback = function(n) RGE.set("pixels", n == "Low" and 700 or (n == "High" and 3000 or 1500), true) end })
+			GS("Live refresh budget", 0.5, 6, 1, 0.5, " ms", "idlems", function(v) RGE.set("idleMs", v) end)
+			GS("Moving refresh budget", 1, 8, 2, 0.5, " ms", "movems", function(v) RGE.rayMsMoving = v end)
+			Button(glassSec, { Name = "Reset liquid glass to defaults", Callback = function()
+				for _, f in ipairs(resetters) do f() end
+			end })
 
 			-- size --------------------------------------------------------------
 			local sz = Section(Q, "Size")

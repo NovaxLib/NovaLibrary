@@ -122,6 +122,10 @@ Appearance, **Window size** (scales the whole menu), **DPI** (scales only what i
 
 On top of that there is an optional **real glass engine** for the main window and the Quick Access box and pill. Roblox has no screen-read API, so the engine rebuilds the 3D world behind the pane with raycasts into an `EditableImage`, bends it with a liquid lens (strong at the rim, gentle ripple inside), frosts it (default 60%, Settings > Appearance > Glass frost) and draws the pane edge with the engine. It only sees the 3D world, not other GUI or textures.
 
+It updates in real time: while the camera moves it scrolls the cached backdrop and corrects it with rays, and while everything is still it keeps refreshing a rolling slice every frame (a static scene is polled cheaply, a busy one every frame).
+
+**Settings > Liquid glass** (only visible while the Glass style is on) controls all of it: real glass on/off, live update, frost, refraction strength, lens depth and zoom, ripple, color split, rim light, edge glow, window tint, control transparency and gloss, quality (Low/Balanced/High), refresh budgets, and a reset button. Buttons, toggles, sliders and cards are transparent in this style and carry their own liquid gloss and edge light.
+
 It switches itself off and the simulated look takes over when `EditableImage` is unavailable, when a frame costs more than about 16 ms for a second and a half while the view moves, or after any error. `Window:GetGlassEngine()` tells you which one is active; the Settings toggle "Real glass" turns it off or back on.
 
 ## Quick Access
