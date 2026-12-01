@@ -6,7 +6,7 @@
 	═══════════════════════════════════════════════════════════════
 
 	 LOAD
-	     local Nova = loadstring(game:HttpGet("https://raw.githubusercontent.com/USER/NovaUI/main/NovaLib.lua"))()
+	     local Nova = loadstring(game:HttpGet("https://raw.githubusercontent.com/NovaxLib/NovaLibrary/main/NovaLib.lua"))()
 
 	 SHORTCUTS  (the flag of every shortcut is its name, so configs save automatically)
 	     local ui  = Nova:CreateWindow({ Title = "My Hub" })
@@ -1436,6 +1436,8 @@ function Nova.CreateWindow(a, b)
 		return true
 	end
 
+	local quietLoad = false
+
 	local function cfgLoad(name)
 		name = cleanName(name)
 		if name == "" then return false, "empty name" end
@@ -1458,10 +1460,12 @@ function Nova.CreateWindow(a, b)
 			if ia ~= ib then return ia end
 			return a < b
 		end)
+		quietLoad = true
 		for _, k in ipairs(keys) do
 			local f = flags[k]
 			if f then pcall(f.set, decV(data[k])) end
 		end
+		quietLoad = false
 		return true
 	end
 
@@ -1479,7 +1483,7 @@ function Nova.CreateWindow(a, b)
 		else
 			local prefix = folder .. "/"
 			for k in pairs(mem) do
-				if k:sub(1, #prefix) == prefix and k ~= prefix .. "_auto" then list[#list + 1] = k:sub(#prefix + 1) end
+				if k:sub(1, #prefix) == prefix and k:sub(#prefix + 1, #prefix + 1) ~= "_" then list[#list + 1] = k:sub(#prefix + 1) end
 			end
 		end
 		table.sort(list)
@@ -1637,9 +1641,11 @@ function Nova.CreateWindow(a, b)
 				local a, b = hist[1], hist[n]
 				local dt = b[1] - a[1]
 				local vx = (b[2] - a[2]) / math.max(dt, 0.001)
-				if os.clock() - b[1] < 0.1 and dt > 0.01 and math.abs(vx) > 1100 then
+				if os.clock() - b[1] < 0.1 and dt > 0.01 and math.abs(vx) > 1400 then
 					local dir = vx > 0 and "right" or "left"
-					if QS.closeSwipe == "Both" or string.lower(QS.closeSwipe) == dir then closeWindow("hidden", dir) end
+					-- only a flick toward a screen edge the window is already near closes it
+					local nearEdge = (dir == "right" and winPos.X + winVis().X >= vp().X - 90) or (dir == "left" and winPos.X <= 90)
+					if nearEdge and (QS.closeSwipe == "Both" or string.lower(QS.closeSwipe) == dir) then closeWindow("hidden", dir) end
 				end
 			end
 		end)
@@ -1751,7 +1757,15 @@ function Nova.CreateWindow(a, b)
 	local qsClose
 
 	local function qsOpen(p)
-		if QSel.m then return nil end
+		local old = QSel.m
+		if old then
+			if not old.closing then return nil end
+			-- previous picker is still animating out: drop it right away so a new swipe works
+			if old.conn then old.conn:Disconnect() end
+			pcall(function() old.box:Destroy() end)
+			pcall(function() old.dim:Destroy() end)
+			QSel.m = nil
+		end
 		local list = qsList()
 		local n = #list
 		if n == 0 then
@@ -1820,9 +1834,11 @@ function Nova.CreateWindow(a, b)
 			if ic ~= nil then ic = tostring(ic) end
 			if ic then
 				textX = 44
-				if string.find(ic, "rbxasset") then
+				local isImg = string.match(ic, "^%d+$") or string.find(ic, "^rbxasset") or string.find(ic, "^rbxthumb") or string.find(ic, "^https?://")
+				if isImg then
+					local imgId = string.match(ic, "^%d+$") and ("rbxassetid://" .. ic) or ic
 					local img = new("ImageLabel", {
-						BackgroundTransparency = 1, Image = ic, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 14, 0.5, 0), Size = UDim2.fromOffset(22, 22), Parent = f,
+						BackgroundTransparency = 1, Image = imgId, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 14, 0.5, 0), Size = UDim2.fromOffset(22, 22), Parent = f,
 					})
 					it.setIcon = function(a) img.ImageTransparency = 1 - a end
 				else
@@ -1944,7 +1960,7 @@ function Nova.CreateWindow(a, b)
 	end
 
 	local function qsPreview()
-		if QSel.m then return end
+		if QSel.m and not QSel.m.closing then return end
 		local v = cam.ViewportSize
 		local m = qsOpen(Vector2.new(v.X - 20, v.Y / 2))
 		if not m then return end
@@ -1969,7 +1985,7 @@ function Nova.CreateWindow(a, b)
 			end
 			return
 		end
-		if gp or not isPress(i) or swiping or QSel.m or not lockFree() then return end
+		if gp or not isPress(i) or swiping or (QSel.m and not QSel.m.closing) or not lockFree() then return end
 		local sz = vp()
 		local axl = gui.AbsolutePosition.X
 		local zoneCY = gui.AbsolutePosition.Y + sz.Y * QS.zonePct / 100
@@ -2422,12 +2438,12 @@ function Nova.CreateWindow(a, b)
 					pillPos = clampBox(pillPos, pillVis())
 					if state == "open" then tw(win, 0.35, { Position = posU(winPos) }) end
 					if state == "mini" then tw(pill, 0.35, { Position = posU(pillPos) }) end
-					Notify("Window size", v .. "%", 1.4)
+					if not quietLoad then Notify("Window size", v .. "%", 1.4) end
 				end })
 			Slider(sz, { Name = "DPI", Min = 60, Max = 150, Default = 100, Step = 5, Suffix = "%", CommitOnly = true, Flag = "_nova.dpi",
 				Callback = function(v)
 					dpiTo(v / 100)
-					Notify("DPI", v .. "%", 1.4)
+					if not quietLoad then Notify("DPI", v .. "%", 1.4) end
 				end })
 			Label(sz, { Text = "Window size scales the whole menu. DPI scales only what is inside it (text, rows, controls) while the window frame stays put." })
 
@@ -2882,24 +2898,35 @@ function Nova.CreateWindow(a, b)
 
 		-- positional shortcuts: flag defaults to the component name, so config saving "just works"
 		local function isInt(x) return type(x) == "number" and x % 1 == 0 end
+		-- same name on two tabs must not share one config flag
+		local function uflag(sec, name)
+			if flags[name] == nil then return name end
+			local base = name .. " · " .. ((sec.page and sec.page.name) or "?")
+			local f, k = base, 2
+			while flags[f] ~= nil do
+				f = base .. " " .. k
+				k += 1
+			end
+			return f
+		end
 		local SHORT = {
-			Toggle = function(s, name, def, cb) return Toggle(s, { Name = name, Default = def, Callback = cb, Flag = name }) end,
-			Checkbox = function(s, name, def, cb) return Checkbox(s, { Name = name, Default = def, Callback = cb, Flag = name }) end,
+			Toggle = function(s, name, def, cb) return Toggle(s, { Name = name, Default = def, Callback = cb, Flag = uflag(s, name) }) end,
+			Checkbox = function(s, name, def, cb) return Checkbox(s, { Name = name, Default = def, Callback = cb, Flag = uflag(s, name) }) end,
 			Button = function(s, name, cb, danger) return Button(s, { Name = name, Callback = cb, Danger = danger }) end,
 			Slider = function(s, name, min, max, def, cb, step, suffix)
 				min, max = min or 0, max or 100
 				def = def or min
 				if not step then step = (isInt(min) and isInt(max) and isInt(def)) and 1 or math.max((max - min) / 100, 0.01) end
-				return Slider(s, { Name = name, Min = min, Max = max, Default = def, Step = step, Suffix = suffix, Callback = cb, Flag = name })
+				return Slider(s, { Name = name, Min = min, Max = max, Default = def, Step = step, Suffix = suffix, Callback = cb, Flag = uflag(s, name) })
 			end,
-			Stepper = function(s, name, min, max, def, cb) return Stepper(s, { Name = name, Min = min, Max = max, Default = def, Callback = cb, Flag = name }) end,
-			Dropdown = function(s, name, options, def, cb) return Dropdown(s, { Name = name, Options = options, Default = def, Callback = cb, Flag = name }) end,
-			Multi = function(s, name, options, defs, cb) return Dropdown(s, { Name = name, Options = options, Default = defs, Multi = true, Callback = cb, Flag = name }) end,
-			Segmented = function(s, name, options, def, cb) return Segmented(s, { Name = name, Options = options, Default = def, Callback = cb, Flag = name }) end,
+			Stepper = function(s, name, min, max, def, cb) return Stepper(s, { Name = name, Min = min, Max = max, Default = def, Callback = cb, Flag = uflag(s, name) }) end,
+			Dropdown = function(s, name, options, def, cb) return Dropdown(s, { Name = name, Options = options, Default = def, Callback = cb, Flag = uflag(s, name) }) end,
+			Multi = function(s, name, options, defs, cb) return Dropdown(s, { Name = name, Options = options, Default = defs, Multi = true, Callback = cb, Flag = uflag(s, name) }) end,
+			Segmented = function(s, name, options, def, cb) return Segmented(s, { Name = name, Options = options, Default = def, Callback = cb, Flag = uflag(s, name) }) end,
 			Radio = function(s, options, def, cb) return makeRadio(s, { Options = options, Default = def, Callback = cb }) end,
-			Input = function(s, name, placeholder, cb) return Input(s, { Name = name, Placeholder = placeholder, Callback = cb, Flag = name }) end,
-			Keybind = function(s, name, key, cb, mode) return Keybind(s, { Name = name, Default = key, Callback = cb, Mode = mode, Flag = name }) end,
-			Color = function(s, name, color, cb) return ColorPicker(s, { Name = name, Default = color, Callback = cb, Flag = name }) end,
+			Input = function(s, name, placeholder, cb) return Input(s, { Name = name, Placeholder = placeholder, Callback = cb, Flag = uflag(s, name) }) end,
+			Keybind = function(s, name, key, cb, mode) return Keybind(s, { Name = name, Default = key, Callback = cb, Mode = mode, Flag = uflag(s, name) }) end,
+			Color = function(s, name, color, cb) return ColorPicker(s, { Name = name, Default = color, Callback = cb, Flag = uflag(s, name) }) end,
 			Progress = function(s, name) return Progress(s, { Name = name }) end,
 			Label = function(s, text) return makeLabel(s, text) end,
 			Paragraph = function(s, titleText, content) return Paragraph(s, { Title = titleText, Content = content }) end,
@@ -2991,6 +3018,75 @@ function Nova.CreateWindow(a, b)
 		if n then return cfgLoad(n), n end
 		return false
 	end
+	-- built-in settings (theme, size, DPI, Quick Access picks and gesture options) persist on their own
+	local settingsOn = opts.SaveSettings ~= false
+	local settingsLoaded, settingsSaving = false, false
+	local function isSettingKey(k) return k:sub(1, 6) == "_nova." or k:sub(1, 3) == "_q." end
+	local function settingsSnapshot()
+		local data = {}
+		for k, f in pairs(flags) do
+			if isSettingKey(k) then
+				local ok, v = pcall(f.get)
+				if ok and v ~= nil then data[k] = encV(v) end
+			end
+		end
+		return HttpService:JSONEncode(data)
+	end
+	local settingsKey = folder .. "/_settings"
+	local function settingsWrite(json)
+		if hasFS then
+			ensureFolder()
+			pcall(writefile, folder .. "/_settings.txt", json)
+		else
+			mem[settingsKey] = json
+		end
+	end
+	local function settingsRead()
+		if hasFS then
+			if isfile(folder .. "/_settings.txt") then
+				local ok, res = pcall(readfile, folder .. "/_settings.txt")
+				if ok then return res end
+			end
+			return nil
+		end
+		return mem[settingsKey]
+	end
+	local function loadSettings()
+		if not settingsOn or settingsLoaded then return end
+		settingsLoaded = true
+		local json = settingsRead()
+		if json and json ~= "" then
+			local ok, data = pcall(function() return HttpService:JSONDecode(json) end)
+			if ok and type(data) == "table" then
+				local keys = {}
+				for k in pairs(data) do
+					if isSettingKey(k) then keys[#keys + 1] = k end
+				end
+				table.sort(keys)
+				quietLoad = true
+				for _, k in ipairs(keys) do
+					local f = flags[k]
+					if f then pcall(f.set, decV(data[k])) end
+				end
+				quietLoad = false
+			end
+		end
+		if settingsSaving then return end
+		settingsSaving = true
+		task.spawn(function()
+			local okS, last = pcall(settingsSnapshot)
+			if not okS then last = nil end
+			while not Window.Destroyed do
+				task.wait(2)
+				local ok, snap = pcall(settingsSnapshot)
+				if ok and snap ~= last then
+					last = snap
+					settingsWrite(snap)
+				end
+			end
+		end)
+	end
+
 	local function startAutosave()
 		if not autoName or autosaving then return end
 		autosaving = true
@@ -3010,6 +3106,7 @@ function Nova.CreateWindow(a, b)
 	-- Rayfield-style: call once at the end of your script (also runs by itself after 1.5s)
 	function Window:LoadConfiguration()
 		loadedOnce = true
+		loadSettings()
 		if autoName then cfgLoad(autoName) else Window:LoadAutoConfig() end
 		startAutosave()
 	end
@@ -3058,6 +3155,10 @@ function Nova.CreateWindow(a, b)
 	function Window:Destroy()
 		if Window.Destroyed then return end
 		Window.Destroyed = true
+		if settingsOn and settingsLoaded then
+			local ok, snap = pcall(settingsSnapshot)
+			if ok then settingsWrite(snap) end
+		end
 		for _, fn in ipairs(destroyHandlers) do pcall(fn) end
 		for _, c in ipairs(conns) do c:Disconnect() end
 		if QSel.m and QSel.m.conn then QSel.m.conn:Disconnect() end
@@ -3078,6 +3179,9 @@ function Nova.CreateWindow(a, b)
 			end
 		end)
 	end
+	task.delay(0.8, function()
+		if not Window.Destroyed then loadSettings() end
+	end)
 	if autoName then
 		task.delay(1.5, function()
 			if not Window.Destroyed and not loadedOnce then Window:LoadConfiguration() end
