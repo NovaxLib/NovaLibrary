@@ -1756,6 +1756,25 @@ function Nova.CreateWindow(a, b)
 
 	local qsClose
 
+	-- While the picker is open the finger belongs to it: freeze the game camera so the
+	-- same touch cannot rotate it. The previous camera type is restored on release.
+	local camLock
+	local function lockCam()
+		if camLock then return end
+		local c = Workspace.CurrentCamera
+		if not c or c.CameraType == Enum.CameraType.Scriptable then return end
+		camLock = { cam = c, kind = c.CameraType }
+		c.CameraType = Enum.CameraType.Scriptable
+	end
+	local function unlockCam()
+		local l = camLock
+		if not l then return end
+		camLock = nil
+		pcall(function()
+			if l.cam and l.cam.Parent then l.cam.CameraType = l.kind end
+		end)
+	end
+
 	local function qsOpen(p)
 		local old = QSel.m
 		if old then
@@ -1889,6 +1908,7 @@ function Nova.CreateWindow(a, b)
 			pulse = 0, cancel = false, cancelAmt = 0, closing = false,
 		}
 		QSel.m = m
+		lockCam()
 		qsCounter(m)
 		m.pulse = 0.05
 		m.conn = RunService.RenderStepped:Connect(qsStep)
@@ -1927,6 +1947,7 @@ function Nova.CreateWindow(a, b)
 		local m = QSel.m
 		if not m or m.closing then return end
 		m.closing = true
+		unlockCam()
 		local sp = QS.speed
 		task.delay(ran and 0.16 or 0, function()
 			if QSel.m ~= m then return end
@@ -3162,6 +3183,7 @@ function Nova.CreateWindow(a, b)
 		for _, fn in ipairs(destroyHandlers) do pcall(fn) end
 		for _, c in ipairs(conns) do c:Disconnect() end
 		if QSel.m and QSel.m.conn then QSel.m.conn:Disconnect() end
+		unlockCam()
 		gui:Destroy()
 		if Nova.Active == Window then Nova.Active = nil end
 	end
