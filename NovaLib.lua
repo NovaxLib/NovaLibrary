@@ -98,7 +98,7 @@ local M = {
 		fresnel = 0.2, glare = 0.45, lightX = -0.62, lightY = -0.78,   -- rim light
 		depthK = 0.3,             -- lens depth as a fraction of the short side (cap 44 px at the default)
 		pixels = 1500,            -- image pixel budget per pane (quality)
-		live = 2, idleMs = 2.0,   -- while still: 0 off, 1 smart (static scenes polled cheaply), 2 always; ms/frame of rays
+		live = 2, idleMs = 3.0,   -- while still: 0 off, 1 smart (static scenes polled cheaply), 2 always; ms/frame of rays
 		tint = 0.40,              -- opacity of the dark tint behind the text (0 = none)
 		ctl = 30,                 -- how transparent buttons/toggles/cards are (0..100)
 		gloss = 100, edge = 100,  -- liquid gloss on controls, edge light strength (percent)
@@ -428,7 +428,7 @@ local function doPane(p, cam, share)
 		else
 			p.sizeSince = nil
 		end
-		if p.geoVer ~= M.geoVer and os.clock() - M.geoStamp > 0.2 then if not build(p) then return false end end
+		if p.geoVer ~= M.geoVer and os.clock() - (p.geoAt or 0) > 0.09 then p.geoAt = os.clock(); if not build(p) then return false end end
 		local G = p.G
 		local gw, gh, total = p.gw, p.gh, p.total
 		local W, H = math.max(1, sz.X), math.max(1, sz.Y)
@@ -473,7 +473,7 @@ local function doPane(p, cam, share)
 			local moving = p.movingFrames > 0
 			if moving then p.movingFrames = p.movingFrames - 1 end
 			if moving or (liveStep and ((p.act or 1) >= 0.25 or p.nhot > 0 or CFG.live == 2)) then mv = true end
-			local ms = moving and M.rayMsMoving or (liveStep and CFG.idleMs or M.rayMsStill)
+			local ms = moving and M.rayMsMoving or (liveStep and (p.nhot > 0 and CFG.idleMs * 1.6 or CFG.idleMs) or M.rayMsStill)
 			local tEnd = os.clock() + ms * share / 1000
 			local bl = moving and M.blendMoving or (liveStep and 0.55 or M.blendStill)
 			local n, dsum = 0, 0
@@ -493,16 +493,20 @@ local function doPane(p, cam, share)
 				local i = c + 1
 				local r, g, b = sampleWorld(cam, pos.X + gx * cellW, pos.Y + gy * cellH)
 				local o, og, ob = grid.r[i], grid.g[i], grid.b[i]
-				local k = kind == 1 and 1 or (kind == 2 and 0.85 or bl)
+				local k = kind == 1 and 1 or (kind == 2 and 0.9 or bl)
 				local d = (abs(r - o) + abs(g - og) + abs(b - ob)) / 3
 				dsum = dsum + d
-				if d > 12 and kind ~= 1 then
+				if d > 8 and kind ~= 1 then
 					-- this cell really changed: look again at it and its neighbours next frame
 					addHot(i)
 					if gx > 0 then addHot(i - 1) end
 					if gx < gw - 1 then addHot(i + 1) end
 					if gy > 0 then addHot(i - gw) end
 					if gy < gh - 1 then addHot(i + gw) end
+					if gx > 1 then addHot(i - 2) end
+					if gx < gw - 2 then addHot(i + 2) end
+					if gy > 1 then addHot(i - 2 * gw) end
+					if gy < gh - 2 then addHot(i + 2 * gw) end
 				end
 				grid.r[i], grid.g[i], grid.b[i] = o + (r - o) * k, og + (g - og) * k, ob + (b - ob) * k
 				n = n + 1
@@ -512,7 +516,7 @@ local function doPane(p, cam, share)
 			p.settle = math.max(0, p.settle - n)
 			p.rays = n
 			p.prevDir = cam:ViewportPointToRay(center.X, center.Y).Direction
-			if not (liveStep and not dirty and (p.act or 1) < 0.25 and p.nhot == 0 and p.frameN % 8 ~= 0) then
+			if not (liveStep and not dirty and CFG.live == 1 and (p.act or 1) < 0.25 and p.nhot == 0 and p.frameN % 8 ~= 0) then
 				local t1 = os.clock()
 				rebuild(G, fv > 0.01 and frostGrid(p, fv) or p.grid, p.write)
 				p.ei:WritePixelsBuffer(Vector2.zero, Vector2.new(G.ow, G.oh), p.buf)
@@ -943,7 +947,11 @@ function Nova.CreateWindow(a, b)
 		end
 	end
 	-- real glass switched on/off (device too slow, EditableImage missing, user toggle): re-tint the surfaces
-	RGE.onChange = function() buildTheme(); applyTheme(false) end
+	RGE.onChange = function()
+		if RGE.pend then return end
+		RGE.pend = true
+		task.delay(0.03, function() RGE.pend = false; buildTheme(); applyTheme(false) end)
+	end
 
 	local function font(w) return Font.new("rbxasset://fonts/families/GothamSSm.json", w or Enum.FontWeight.Medium) end
 	local function isPress(i) return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch end
@@ -3218,6 +3226,8 @@ function Nova.CreateWindow(a, b)
 	openSub = function()
 		if sub.Visible and sub.GroupTransparency < 0.5 then return end
 		sub.Visible = true
+		sub.BackgroundTransparency = cfg.style == "Glass" and 1 or 0
+		if cfg.style == "Glass" then task.delay(0.3, function() if sub.Visible then Gl.subHide(true) end end) end
 		sub.Position = UDim2.new(0.35, 0, 0, 46)
 		sub.GroupTransparency = 1
 		tw(sub, 0.45, { Position = UDim2.new(0, 0, 0, 46) })
@@ -3225,6 +3235,7 @@ function Nova.CreateWindow(a, b)
 		if sketchAPI then sketchAPI.start() end
 	end
 	closeSub = function()
+		Gl.subHide(false)
 		if sketchAPI then sketchAPI.stop() end
 		tw(sub, 0.38, { Position = UDim2.new(0.35, 0, 0, 46) })
 		tw(sub, 0.28, { GroupTransparency = 1 })
@@ -3255,7 +3266,7 @@ function Nova.CreateWindow(a, b)
 			-- appearance --------------------------------------------------------
 			local a = Section(Q, "Appearance")
 			Segmented(a, { Options = { "Glass", "iOS", "ColorOS" }, Default = cfg.style, Flag = "_nova.style2",
-				Callback = function(n) cfg.style = n; buildTheme(); applyTheme(true); if glassSec then glassSec.wrap.Visible = n == "Glass" end end })
+				Callback = function(n) cfg.style = n; sub.BackgroundTransparency = n == "Glass" and 1 or 0; buildTheme(); applyTheme(true); if glassSec then glassSec.wrap.Visible = n == "Glass" end end })
 			Segmented(a, { Options = { "Dark", "Light" }, Default = cfg.mode, Flag = "_nova.mode",
 				Callback = function(n) cfg.mode = n; buildTheme(); applyTheme(true) end })
 			local accentPicker = ColorPicker(a, { Name = "Accent color", Default = Th.accent,
@@ -3276,7 +3287,7 @@ function Nova.CreateWindow(a, b)
 			end
 			Toggle(glassSec, { Name = "Real glass (window + Quick Access)", Default = true, Flag = "_nova.realGlass",
 				Callback = function(v) RGE.setEnabled(v) end })
-			Segmented(glassSec, { Options = { "Off", "Smart", "Always" }, Default = "Smart", Flag = "_nova.g_live2",
+			Segmented(glassSec, { Options = { "Off", "Smart", "Always" }, Default = "Always", Flag = "_nova.g_live2",
 				Callback = function(n) RGE.set("live", n == "Off" and 0 or (n == "Always" and 2 or 1)) end })
 			local stat = Button(glassSec, { Name = "status...", Callback = function() end })
 			local function pollStatus()
@@ -3298,7 +3309,7 @@ function Nova.CreateWindow(a, b)
 			GS("Control gloss", 0, 200, 100, 10, "%", "gloss", function(v) RGE.set("gloss", v) end)
 			Segmented(glassSec, { Options = { "Low", "Balanced", "High" }, Default = "Balanced", Flag = "_nova.g_quality",
 				Callback = function(n) RGE.set("pixels", n == "Low" and 700 or (n == "High" and 3000 or 1500), true) end })
-			GS("Live refresh budget", 0.5, 6, 2, 0.5, " ms", "idlems", function(v) RGE.set("idleMs", v) end)
+			GS("Live refresh budget", 0.5, 6, 3, 0.5, " ms", "idlems", function(v) RGE.set("idleMs", v) end)
 			GS("Moving refresh budget", 1, 8, 2, 0.5, " ms", "movems", function(v) RGE.rayMsMoving = v end)
 			Button(glassSec, { Name = "Reset liquid glass to defaults", Callback = function()
 				for _, f in ipairs(resetters) do f() end
@@ -3306,7 +3317,7 @@ function Nova.CreateWindow(a, b)
 
 			-- size --------------------------------------------------------------
 			local sz = Section(Q, "Size")
-			Slider(sz, { Name = "Window size", Min = 60, Max = 150, Default = 100, Step = 5, Suffix = "%", CommitOnly = true, Flag = "_nova.windowSize",
+			Slider(sz, { Name = "Window size", Min = 60, Max = 150, Default = 100, Step = 5, Suffix = "%", Flag = "_nova.windowSize",
 				Callback = function(v)
 					userScale = v / 100
 					winScale.Scale = userScale
@@ -3315,13 +3326,11 @@ function Nova.CreateWindow(a, b)
 					pillPos = clampBox(pillPos, pillVis())
 					if state == "open" then tw(win, 0.35, { Position = posU(winPos) }) end
 					if state == "mini" then tw(pill, 0.35, { Position = posU(pillPos) }) end
-					if not quietLoad then Notify("Window size", v .. "%", 1.4) end
-				end })
-			Slider(sz, { Name = "DPI", Min = 60, Max = 150, Default = 100, Step = 5, Suffix = "%", CommitOnly = true, Flag = "_nova.dpi",
+									end })
+			Slider(sz, { Name = "DPI", Min = 60, Max = 150, Default = 100, Step = 5, Suffix = "%", Flag = "_nova.dpi",
 				Callback = function(v)
 					dpiTo(v / 100)
-					if not quietLoad then Notify("DPI", v .. "%", 1.4) end
-				end })
+									end })
 			Label(sz, { Text = "Window size scales the whole menu. DPI scales only what is inside it (text, rows, controls) while the window frame stays put." })
 
 			-- window ------------------------------------------------------------
@@ -3590,6 +3599,10 @@ function Nova.CreateWindow(a, b)
 	----------------------------------------------------------------------
 	local tabList = {}
 	local tabBar = { frame = nil, select = function() end }
+	Gl.subHide = function(h)
+		pageHost.Visible = not h
+		if tabBar.frame then tabBar.frame.Visible = not h end
+	end
 	local rebuildTabBar
 	rebuildTabBar = function()
 		if tabBar.frame then tabBar.frame:Destroy() end
