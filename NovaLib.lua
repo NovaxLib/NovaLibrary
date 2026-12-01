@@ -1,27 +1,46 @@
 --[[
-	═══════════════════════════════════════════════════════════════
-	 NOVA UI LIBRARY  v1.1
-	 Touch-first UI library for Roblox (iOS / ColorOS look)
-	 Docs: see README.md   ·   License: MIT
-	═══════════════════════════════════════════════════════════════
+	NOVA UI LIBRARY  v2.0  (spec-driven rebuild)
+	Touch-first UI library for Roblox (iOS / ColorOS look).  License: MIT
 
-	 LOAD
-	     local Nova = loadstring(game:HttpGet("https://raw.githubusercontent.com/NovaxLib/NovaLibrary/main/NovaLib.lua"))()
+	LOAD
+	    local Nova = loadstring(game:HttpGet("https://raw.githubusercontent.com/NovaxLib/NovaLibrary/main/NovaLib.lua"))()
 
-	 SHORTCUTS  (the flag of every shortcut is its name, so configs save automatically)
-	     local ui  = Nova:CreateWindow({ Title = "My Hub" })
-	     local tab = ui:Tab("Main")
-	     tab:Section("Player")
-	     tab:Toggle("God mode", false, function(on) end)
-	     tab:Slider("Speed", 16, 120, 16, function(v) end)
-	     tab:Dropdown("Team", { "Red", "Blue" }, "Red", function(v) end)
-	     tab:Button("Reset", function() end)
-	     ui:Notify("Hello", "Loaded", 3, "success")
+	════════════════════════════════════════════════════════════════════
+	 SPEC  (every number the UI uses is written here once, see SPEC below)
+	════════════════════════════════════════════════════════════════════
+	 CLOCK     One RenderStepped connection owns time.  Every animation is a
+	           Motion: value(t) = lerp(from, to, ease((t - t0) / dur)).  It is a
+	           pure function of the shared clock.  No TweenService anywhere.
+	 EASING    Hand written: linear, outCubic, outQuint, inQuint, inOutSine,
+	           outBack (overshoot 1.70158), spring (damped cosine, settles at x=1).
+	 LOOPS     Illustrations (Settings page) are poses p(t mod period):
+	           gesture sketch period 3.6 s, Quick Access sketch period 3.4 s.
+	 WINDOW    w = clamp(viewport.x * 0.36, 240, 320), h = clamp(viewport.y * 0.70, 210, 380)
+	           header 46, tab bar y 48 (h 32), pages from y 88, side padding 12,
+	           row 44 (slider 60), card gap 14.
+	 TIMINGS   open 0.50 (position, outQuint) + 0.30 (fade) + 0.50 (scale, outBack)
+	           close 0.38, page slide 0.42, press 0.10, release 0.30 (outBack),
+	           toggle 0.28, dropdown 0.38, notification 0.45 (outBack).
+	 TOUCH     One finger owns a gesture at a time (global lock).  A tap fires only
+	           if the finger moved less than 9 px.  Horizontal drags (sliders) start
+	           after 6 px and only when the move is horizontal; vertical means scroll.
+	 QUICK     Drag down the right edge line (zone 48 px wide, 220 px tall) to open
+	           a picker.  Finger travel maps to the list (adaptive, never leaves the
+	           screen).  Release runs the item.  Swipe 100 px left = cancel.
+	           While open the camera keeps following the character but cannot rotate.
+	 SETTINGS  Theme, sizes and every Quick Access option autosave every 2 s to
+	           <ConfigFolder>/_settings.txt and load by themselves at start.
 
-	 LONG FORM    tab:AddToggle({ Name = "God mode", Default = false, Flag = "god", Quick = true, Callback = fn })
-	 RAYFIELD     tab:CreateToggle({ Name = "God mode", CurrentValue = false, Flag = "god", Callback = fn })
-	              (CreateWindow{Name, ConfigurationSaving}, CreateTab, CreateSection, CreateSlider{Range,Increment},
-	               CreateDropdown{CurrentOption,MultipleOptions}, Window:LoadConfiguration() ... all work)
+	 SHORTCUTS  local ui  = Nova:CreateWindow({ Title = "My Hub" })
+	            local tab = ui:Tab("Main")
+	            tab:Section("Player")
+	            tab:Toggle("God mode", false, function(on) end)
+	            tab:Slider("Speed", 16, 120, 16, function(v) end)
+	            tab:Dropdown("Team", { "Red", "Blue" }, "Red", function(v) end)
+	            tab:Button("Reset", function() end)
+	            ui:Notify("Hello", "Loaded", 3, "success")
+	 LONG FORM  tab:AddToggle({ Name = "God mode", Default = false, Flag = "god", Quick = true, Icon = "rbxassetid://1", Callback = fn })
+	 RAYFIELD   tab:CreateToggle({ Name = "God mode", CurrentValue = false, Flag = "god", Callback = fn })
 
 	 Shortcut list (tab: or section:)
 	     Toggle(name, default, cb)        Checkbox(name, default, cb)       Button(name, cb, danger)
@@ -31,12 +50,12 @@
 	     Input(name, placeholder, cb)     Keybind(name, key, cb, mode)      Color(name, color, cb)
 	     Progress(name)   Label(text)   Paragraph(title, content)   Value(name, value)   Divider()
 
-	 Every component returns a handle: h:Get() h:Set(v) h:SetVisible(b) h:Destroy()  (h.Set and h:Set both work)
+	 Handles: h:Get() h:Set(v) h:SetName(n) h:SetVisible(b) h:Destroy()  (h.Set and h:Set both work)
 
 	 Window options (all optional)
 	     Title / Name, Style ("iOS"|"ColorOS"), Mode ("Dark"|"Light"), Accent (Color3),
 	     ToggleKey (Enum.KeyCode | false), ShowFPS, AutoOpen, AutoLoad, Protect (gethui),
-	     ConfigFolder, ConfigurationSaving = { Enabled, FolderName, FileName },
+	     SaveSettings (false to opt out), ConfigFolder, ConfigurationSaving = { Enabled, FolderName, FileName },
 	     Quick = { rows = 7, travel = 220, ... }, QuickDefault = { "God mode" }, QuickIcons = { ["God mode"] = "rbxassetid://1" }
 
 	 Window methods
@@ -46,14 +65,146 @@
 	     .Flags (read/write by flag)   .Settings (add your own sections to the Settings page)
 ]]
 
-local Nova = { Version = "1.1.0", _mem = {} }
+local Nova = { Version = "2.0.0", _mem = {} }
 
 local Players = game:GetService("Players")
-local TweenService = game:GetService("TweenService")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 local HttpService = game:GetService("HttpService")
+
+----------------------------------------------------------------------
+-- SPEC  (all layout and timing constants)
+----------------------------------------------------------------------
+local SPEC = {
+	win = { minW = 240, maxW = 320, minH = 210, maxH = 380, fx = 0.36, fy = 0.70 },
+	header = 46, tabBarY = 48, tabBarH = 32, pageY = 88, pad = 12, cardGap = 14,
+	rowH = 44, sliderH = 60, pill = Vector2.new(120, 34),
+	notif = { w = 300, h = 58, gap = 8, max = 4 },
+	t = { open = 0.50, fade = 0.30, close = 0.38, page = 0.42, press = 0.10, release = 0.30,
+		toggle = 0.28, dropdown = 0.38, notif = 0.45 },
+	touch = { tapSlop = 9, dragSlop = 6, flingSpeed = 1400, flingEdge = 90 },
+	sketch = { gesture = 3.6, quick = 3.4 },
+}
+
+----------------------------------------------------------------------
+-- EASING  (pure functions of x in 0..1)
+----------------------------------------------------------------------
+local E = {}
+function E.linear(x) return x end
+function E.outCubic(x) return 1 - (1 - x) ^ 3 end
+function E.outQuint(x) return 1 - (1 - x) ^ 5 end
+function E.inQuint(x) return x ^ 5 end
+function E.inOutSine(x) return -(math.cos(math.pi * x) - 1) / 2 end
+function E.outBack(x)
+	local c1 = 1.70158
+	local c3 = c1 + 1
+	return 1 + c3 * (x - 1) ^ 3 + c1 * (x - 1) ^ 2
+end
+function E.spring(x) return 1 - math.exp(-7 * x) * math.cos(11 * x) end
+
+----------------------------------------------------------------------
+-- THE CLOCK  (one connection, every Motion is evaluated here)
+----------------------------------------------------------------------
+local Clock = { motions = {}, hooks = {}, conn = nil, t = 0 }
+
+local function lerpAny(a, b, x)
+	local ta = typeof(a)
+	if ta == "number" then return a + (b - a) * x end
+	if ta == "UDim" then return UDim.new(a.Scale + (b.Scale - a.Scale) * x, a.Offset + (b.Offset - a.Offset) * x) end
+	return a:Lerp(b, x)
+end
+
+local function startClock()
+	if Clock.conn then return end
+	Clock.conn = RunService.RenderStepped:Connect(function(dt)
+		local now = os.clock()
+		Clock.t = now
+		local list = Clock.motions
+		local i = 1
+		while i <= #list do
+			local m = list[i]
+			local x = (now - m.t0) / m.dur
+			local v
+			if x >= 1 then
+				v = m.to
+				m.active = false
+			else
+				v = lerpAny(m.from, m.to, m.ease(math.max(x, 0)))
+			end
+			local ok = pcall(m.apply, v)
+			if not ok then m.active = false end
+			if m.active then
+				i = i + 1
+			else
+				list[i] = list[#list]
+				list[#list] = nil
+			end
+		end
+		for _, h in pairs(Clock.hooks) do h(dt, now) end
+	end)
+end
+
+-- one Motion per (object, property); a new target restarts it from the current value
+local motionOf = setmetatable({}, { __mode = "k" })
+local function A(obj, props, dur, ease)
+	local mine = motionOf[obj]
+	if not mine then
+		mine = {}
+		motionOf[obj] = mine
+	end
+	for prop, target in pairs(props) do
+		local m = mine[prop]
+		if not m then
+			m = { active = false }
+			m.apply = function(v) obj[prop] = v end
+			mine[prop] = m
+		end
+		if not dur or dur <= 0 then
+			m.active = false
+			obj[prop] = target
+		else
+			m.from = obj[prop]
+			m.to = target
+			m.t0 = os.clock()
+			m.dur = dur
+			m.ease = ease or E.outQuint
+			if not m.active then
+				m.active = true
+				Clock.motions[#Clock.motions + 1] = m
+			end
+		end
+	end
+end
+
+-- a free numeric Motion that calls fn(v) (progress bars, scaled values, ...)
+local function numberMotion(initial, fn)
+	local m = { v = initial, active = false }
+	function m.go(target, dur, ease)
+		if not dur or dur <= 0 then
+			m.active = false
+			m.v = target
+			fn(target)
+			return
+		end
+		local mm = m.core
+		if not mm then
+			mm = { active = false }
+			mm.apply = function(v) m.v = v; fn(v) end
+			m.core = mm
+		end
+		mm.from = m.v
+		mm.to = target
+		mm.t0 = os.clock()
+		mm.dur = dur
+		mm.ease = ease or E.outQuint
+		if not mm.active then
+			mm.active = true
+			Clock.motions[#Clock.motions + 1] = mm
+		end
+	end
+	return m
+end
 
 function Nova.CreateWindow(a, b)
 	local opts = (a == Nova) and b or a
@@ -76,6 +227,7 @@ function Nova.CreateWindow(a, b)
 		opts._autoName = cs.FileName or "default"
 	end
 	if Nova.Active then pcall(function() Nova.Active:Destroy() end) end
+	startClock()
 
 	local lp = Players.LocalPlayer
 	local pg = lp:WaitForChild("PlayerGui")
@@ -163,7 +315,7 @@ function Nova.CreateWindow(a, b)
 	buildTheme()
 
 	----------------------------------------------------------------------
-	-- QUICK ACCESS CONFIG (defaults; override with opts.Quick, edit live in Settings)
+	-- QUICK ACCESS DEFAULTS (override with opts.Quick, edit live in Settings)
 	----------------------------------------------------------------------
 	local QDef = {
 		enabled = true,
@@ -187,12 +339,8 @@ function Nova.CreateWindow(a, b)
 	-- HELPERS
 	----------------------------------------------------------------------
 	local gui
-
-	local function tw(o, t, props, style, dir)
-		local tween = TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out), props)
-		tween:Play()
-		return tween
-	end
+	-- motion shorthand: tw(object, seconds, { Prop = target }, ease)
+	local function tw(o, t, props, ease) A(o, props, t, ease) end
 
 	local function new(class, props)
 		local o = Instance.new(class)
@@ -204,6 +352,7 @@ function Nova.CreateWindow(a, b)
 		return o
 	end
 
+	-- theme binding: key is a palette name or a function returning a value
 	local reg = {}
 	local function bind(obj, prop, key)
 		if typeof(key) ~= "string" and typeof(key) ~= "function" then
@@ -217,7 +366,7 @@ function Nova.CreateWindow(a, b)
 		reg[#reg + 1] = { obj = obj, prop = prop, get = get }
 		obj[prop] = get()
 		return function(dur)
-			if dur and dur > 0 then tw(obj, dur, { [prop] = get() }) else obj[prop] = get() end
+			if dur and dur > 0 then A(obj, { [prop] = get() }, dur) else obj[prop] = get() end
 		end
 	end
 
@@ -227,7 +376,7 @@ function Nova.CreateWindow(a, b)
 			if not e.obj:IsDescendantOf(gui) then
 				table.remove(reg, i)
 			elseif animate then
-				tw(e.obj, 0.35, { [e.prop] = e.get() })
+				A(e.obj, { [e.prop] = e.get() }, 0.35)
 			else
 				e.obj[e.prop] = e.get()
 			end
@@ -238,6 +387,13 @@ function Nova.CreateWindow(a, b)
 	local function isPress(i) return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch end
 	local function V2(i) return Vector2.new(i.Position.X, i.Position.Y) end
 	local function posU(p) return UDim2.fromOffset(p.X, p.Y) end
+
+	-- palette-less safe call for user callbacks: an error never breaks the UI
+	local function safe(fn, ...)
+		if not fn then return end
+		local ok, err = pcall(fn, ...)
+		if not ok then warn("[NovaUI] callback error: " .. tostring(err)) end
+	end
 
 	----------------------------------------------------------------------
 	-- >>> TOUCH SYSTEM (one finger owns a gesture, others are ignored)
@@ -289,7 +445,7 @@ function Nova.CreateWindow(a, b)
 			end)
 			local cap
 			cap = capture(i, function(p)
-				if not moved and (p - start).Magnitude > 9 then
+				if not moved and (p - start).Magnitude > SPEC.touch.tapSlop then
 					moved = true
 					if cap then cap.unlock() end
 					if shown then
@@ -306,7 +462,7 @@ function Nova.CreateWindow(a, b)
 					down()
 					task.delay(0.08, up)
 				end
-				if not moved and fn then fn() end
+				if not moved and fn then safe(fn) end
 			end)
 		end)
 	end
@@ -321,7 +477,7 @@ function Nova.CreateWindow(a, b)
 			cap = capture(i, function(p)
 				if mode == nil then
 					local d = p - start
-					if d.Magnitude < (isMouse and 2 or 6) then return end
+					if d.Magnitude < (isMouse and 2 or SPEC.touch.dragSlop) then return end
 					if isMouse or math.abs(d.X) >= math.abs(d.Y) * 0.9 then
 						mode, ox = "drag", p.X
 						scrollFrame.ScrollingEnabled = false
@@ -385,7 +541,8 @@ function Nova.CreateWindow(a, b)
 	local userScale = 1
 	local function layoutSize()
 		local v = vp()
-		win.Size = UDim2.fromOffset(math.clamp(v.X * 0.36, 240, 320), math.clamp(v.Y * 0.7, 210, 380))
+		local W = SPEC.win
+		win.Size = UDim2.fromOffset(math.clamp(v.X * W.fx, W.minW, W.maxW), math.clamp(v.Y * W.fy, W.minH, W.maxH))
 	end
 	local function winVis() return Vector2.new(win.Size.X.Offset, win.Size.Y.Offset) * userScale end
 	local function clampBox(p, s, rm, lm)
@@ -397,7 +554,7 @@ function Nova.CreateWindow(a, b)
 	local function clampWin(p)
 		return clampBox(p, winVis(), QS.enabled and (QS.zoneW + 8) or 6, (QS.openEdge ~= "Right") and (QS.zoneW + 8) or 6)
 	end
-	local PILL = Vector2.new(120, 34)
+	local PILL = SPEC.pill
 	local function pillVis() return PILL * userScale end
 	layoutSize()
 	local winPos = clampWin(Vector2.new(9e4, 62))
@@ -408,7 +565,7 @@ function Nova.CreateWindow(a, b)
 	local titleL
 
 	-- header
-	local header = new("Frame", { Size = UDim2.new(1, 0, 0, 46), BackgroundTransparency = 1, Active = true, Parent = win })
+	local header = new("Frame", { Size = UDim2.new(1, 0, 0, SPEC.header), BackgroundTransparency = 1, Active = true, Parent = win })
 	local grab = new("Frame", {
 		Size = UDim2.fromOffset(36, 4), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 6),
 		BorderSizePixel = 0, BackgroundTransparency = 0.5, Parent = header,
@@ -416,6 +573,12 @@ function Nova.CreateWindow(a, b)
 	bind(grab, "BackgroundColor3", "sub")
 	corner(grab)
 	titleL = text(header, title, 17, Enum.FontWeight.Bold, "text", { Position = UDim2.fromOffset(14, 14), Size = UDim2.new(1, -130, 0, 26) })
+
+	-- press feedback used by every small round button
+	local function pressFx(sc)
+		return function() A(sc, { Scale = 0.86 }, SPEC.t.press) end,
+			function() A(sc, { Scale = 1 }, SPEC.t.release, E.outBack) end
+	end
 
 	local function circleBtn(glyph, fromRight, cb)
 		local b = new("TextButton", {
@@ -426,10 +589,12 @@ function Nova.CreateWindow(a, b)
 		bind(b, "TextColor3", "sub")
 		corner(b)
 		local sc = new("UIScale", { Parent = b })
-		tap(b, cb, function() tw(sc, 0.1, { Scale = 0.86 }) end, function() tw(sc, 0.3, { Scale = 1 }, Enum.EasingStyle.Back) end)
+		local d, u = pressFx(sc)
+		tap(b, cb, d, u)
 	end
 	circleBtn("×", 10, function() closeWindow("hidden") end)
 	circleBtn("–", 46, function() closeWindow("mini") end)
+
 
 	----------------------------------------------------------------------
 	-- COMPONENT LIBRARY
@@ -451,7 +616,7 @@ function Nova.CreateWindow(a, b)
 		local k = 2
 		while byLabel[label] do
 			label = name .. " · " .. sec.page.name .. " " .. k
-			k += 1
+			k = k + (1)
 		end
 		e.label = label
 		byLabel[label] = e
@@ -500,21 +665,21 @@ function Nova.CreateWindow(a, b)
 	-- DPI: every scrolling content area gets a UIScale and a counter-scaled size,
 	-- so the window frame stays the same but everything inside grows / shrinks.
 	local dpiList = {}
-	local dpiNV = Instance.new("NumberValue")
-	dpiNV.Value = 1
+	local dpiNow = 1
 	local function dpiApply(e, v)
 		e.us.Scale = v
 		e.sf.Size = UDim2.fromScale(1 / v, 1 / v)
 	end
 	local function dpiAttach(sf)
 		local e = { sf = sf, us = new("UIScale", { Parent = sf }) }
-		dpiApply(e, dpiNV.Value)
+		dpiApply(e, dpiNow)
 		dpiList[#dpiList + 1] = e
 	end
-	dpiNV.Changed:Connect(function(v)
+	local dpiM = numberMotion(1, function(v)
+		dpiNow = v
 		for _, e in ipairs(dpiList) do dpiApply(e, v) end
 	end)
-	local function dpiTo(v) tw(dpiNV, 0.35, { Value = v }) end
+	local function dpiTo(v) dpiM.go(v, 0.35) end
 
 	local function Page(name)
 		local root = new("CanvasGroup", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, Parent = pageHost })
@@ -553,7 +718,7 @@ function Nova.CreateWindow(a, b)
 	end
 
 	local function Section(page, title)
-		page.order += 1
+		page.order = page.order + (1)
 		local wrap = new("Frame", {
 			BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = page.order, Parent = page.scroll,
 		})
@@ -577,7 +742,7 @@ function Nova.CreateWindow(a, b)
 	end
 
 	local function Row(sec, h)
-		sec.n += 1
+		sec.n = sec.n + (1)
 		local r = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, h or 44), LayoutOrder = sec.n, Parent = sec.card })
 		if sec.n > 1 then
 			local l = new("Frame", { Size = UDim2.new(1, -28, 0, 1), Position = UDim2.fromOffset(14, 0), BorderSizePixel = 0, Parent = r })
@@ -724,7 +889,7 @@ function Nova.CreateWindow(a, b)
 		local name, min, max = o.Name or "Slider", o.Min or 0, o.Max or 100
 		local step, suffix, cb, commitOnly = o.Step or 1, o.Suffix or "", o.Callback, o.CommitOnly
 		local dec, s = 0, step
-		while math.abs(s - math.floor(s + 0.5)) > 1e-6 and dec < 4 do s *= 10; dec += 1 end
+		while math.abs(s - math.floor(s + 0.5)) > 1e-6 and dec < 4 do s = s * (10); dec = dec + (1) end
 		local fmt = "%." .. dec .. "f"
 		local r = Row(sec, 60)
 		local nameL = text(r, name, 14, Enum.FontWeight.Medium, "text", { Position = UDim2.fromOffset(14, 8), Size = UDim2.new(0.6, 0, 0, 20) })
@@ -780,7 +945,7 @@ function Nova.CreateWindow(a, b)
 				if cb and not commitOnly then cb(v) end
 			end
 		end, function()
-			tw(knob, 0.25, { Size = UDim2.fromOffset(22, 22) }, Enum.EasingStyle.Back)
+			tw(knob, 0.25, { Size = UDim2.fromOffset(22, 22) }, E.outBack)
 			if cb and commitOnly then cb(value) end
 		end)
 		return finish(r, obj, o, "number")
@@ -829,7 +994,7 @@ function Nova.CreateWindow(a, b)
 					if (p - start).Magnitude > 14 then held = false end
 				end, function()
 					held = false
-					tw(sc, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
+					tw(sc, 0.3, { Scale = 1 }, E.outBack)
 				end)
 			end)
 		end
@@ -1059,16 +1224,15 @@ function Nova.CreateWindow(a, b)
 		local fill = new("Frame", { Size = UDim2.fromScale(0, 1), BorderSizePixel = 0, Parent = bar })
 		bind(fill, "BackgroundColor3", "accent")
 		corner(fill)
-		local nv = Instance.new("NumberValue")
-		nv.Changed:Connect(function(v)
+		local nv = numberMotion(0, function(v)
 			fill.Size = UDim2.fromScale(v, 1)
 			pct.Text = math.floor(v * 100 + 0.5) .. "%"
 		end)
 		local obj = {}
 		function obj.Set(a, dur, style)
-			tw(nv, dur or 0.4, { Value = math.clamp(a, 0, 1) }, style or Enum.EasingStyle.Quint)
+			nv.go(math.clamp(a, 0, 1), dur or 0.4, style or E.outQuint)
 		end
-		function obj.Get() return nv.Value end
+		function obj.Get() return nv.v end
 		function obj.SetName(n) nameL.Text = n end
 		if o.Default then obj.Set(o.Default, 0) end
 		return finish(r, obj, o, "progress")
@@ -1277,7 +1441,7 @@ function Nova.CreateWindow(a, b)
 			if listening and listening ~= entry then listening.cancel() end
 			listening = entry
 			show(true)
-		end, function() hd(); tw(ks, 0.1, { Scale = 0.92 }) end, function() hu(); tw(ks, 0.3, { Scale = 1 }, Enum.EasingStyle.Back) end)
+		end, function() hd(); tw(ks, 0.1, { Scale = 0.92 }) end, function() hu(); tw(ks, 0.3, { Scale = 1 }, E.outBack) end)
 		local obj = {}
 		function obj.Get() return key and key.Name or "" end
 		function obj.Set(v, silent) assign(keyOf(v), silent) end
@@ -1326,13 +1490,12 @@ function Nova.CreateWindow(a, b)
 	-- NOTIFICATIONS (iOS-style banners, newest on top, they stack)
 	----------------------------------------------------------------------
 	local notifs = {}
-	local NOTIF_H, NOTIF_GAP = 58, 8
 
 	local function relayoutNotifs()
 		local y = 10
 		for _, n in ipairs(notifs) do
-			if not n.dying then tw(n.f, 0.45, { Position = UDim2.new(0.5, 0, 0, y) }, Enum.EasingStyle.Back) end
-			y += (NOTIF_H + NOTIF_GAP) * userScale
+			if not n.dying then tw(n.f, 0.45, { Position = UDim2.new(0.5, 0, 0, y) }, E.outBack) end
+			y = y + ((SPEC.notif.h + SPEC.notif.gap) * userScale)
 		end
 	end
 
@@ -1357,7 +1520,7 @@ function Nova.CreateWindow(a, b)
 	local function Notify(title, body, dur, kind)
 		while #notifs >= 4 do dismissNotif(notifs[#notifs]) end
 		local f = new("CanvasGroup", {
-			Size = UDim2.fromOffset(math.min(300, (vp().X - 24) / userScale), NOTIF_H), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, -140),
+			Size = UDim2.fromOffset(math.min(300, (vp().X - 24) / userScale), SPEC.notif.h), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, -140),
 			BackgroundTransparency = 0.05, GroupTransparency = 1, ZIndex = 100, Parent = gui,
 		})
 		new("UIScale", { Scale = userScale, Parent = f })
@@ -1560,16 +1723,16 @@ function Nova.CreateWindow(a, b)
 
 	local pillTok = 0
 	local function showPill()
-		pillTok += 1
+		pillTok = pillTok + (1)
 		pillPos = clampBox(pillPos, pillVis())
 		pill.Position = posU(pillPos)
 		pill.Visible = true
 		pillScale.Scale = 0.6 * userScale
 		tw(pill, 0.3, { GroupTransparency = 0 })
-		tw(pillScale, 0.5, { Scale = userScale }, Enum.EasingStyle.Back)
+		tw(pillScale, 0.5, { Scale = userScale }, E.outBack)
 	end
 	local function hidePill()
-		pillTok += 1
+		pillTok = pillTok + (1)
 		local t = pillTok
 		tw(pill, 0.25, { GroupTransparency = 1 })
 		tw(pillScale, 0.25, { Scale = 0.7 * userScale })
@@ -1590,7 +1753,7 @@ function Nova.CreateWindow(a, b)
 		if state == "open" then return end
 		if side then lastSide = side end
 		local prev = state
-		token += 1
+		token = token + (1)
 		state = "open"
 		layoutSize()
 		winPos = clampWin(winPos)
@@ -1602,14 +1765,14 @@ function Nova.CreateWindow(a, b)
 		winScale.Scale = ss
 		tw(win, 0.5, { Position = posU(winPos) })
 		tw(win, 0.3, { GroupTransparency = 0 })
-		tw(winScale, 0.5, { Scale = userScale }, Enum.EasingStyle.Back)
+		tw(winScale, 0.5, { Scale = userScale }, E.outBack)
 		hidePill()
 	end
 
 	closeWindow = function(to, side)
 		if state ~= "open" then return end
 		if side then lastSide = side end
-		token += 1
+		token = token + (1)
 		local t = token
 		state = to
 		if to == "mini" then
@@ -1664,7 +1827,7 @@ function Nova.CreateWindow(a, b)
 				pill.Position = posU(pillPos)
 			end
 		end, function()
-			tw(pillScale, 0.3, { Scale = userScale }, Enum.EasingStyle.Back)
+			tw(pillScale, 0.3, { Scale = userScale }, E.outBack)
 			if not moved then openWindow() end
 		end)
 	end)
@@ -1672,14 +1835,14 @@ function Nova.CreateWindow(a, b)
 	-- FPS on the pill
 	do
 		local acc, frames = 0, 0
-		C(RunService.Heartbeat, function(dt)
-			acc += dt
-			frames += 1
+		Clock.hooks.fps = function(dt)
+			acc = acc + dt
+			frames = frames + 1
 			if acc >= 0.5 then
 				pillText.Text = showFps and (title .. " · " .. math.floor(frames / acc + 0.5) .. " FPS") or title
 				acc, frames = 0, 0
 			end
-		end)
+		end
 	end
 
 	----------------------------------------------------------------------
@@ -1708,9 +1871,9 @@ function Nova.CreateWindow(a, b)
 		local m = QSel.m
 		if not m then return end
 		local sp = QS.speed
-		m.pos += (m.target - m.pos) * (1 - math.exp(-dt * 14 * sp))
-		m.cancelAmt += ((m.cancel and 1 or 0) - m.cancelAmt) * (1 - math.exp(-dt * 12 * sp))
-		m.pulse *= math.exp(-dt * 9)
+		m.pos = m.pos + ((m.target - m.pos) * (1 - math.exp(-dt * 14 * sp)))
+		m.cancelAmt = m.cancelAmt + (((m.cancel and 1 or 0) - m.cancelAmt) * (1 - math.exp(-dt * 12 * sp)))
+		m.pulse = m.pulse * (math.exp(-dt * 9))
 		m.hl.BackgroundColor3 = (QS.hl or Th.accent):Lerp(Th.danger, m.cancelAmt)
 		m.hlScale.Scale = 1 + m.pulse
 		local half = m.rows / 2
@@ -1760,6 +1923,8 @@ function Nova.CreateWindow(a, b)
 	-- character. The default camera script is paused (Scriptable) and we place the camera
 	-- ourselves every frame: same rotation and distance as when the picker opened, focus
 	-- tracking the camera subject. On release the default camera takes over from where we are.
+	local Cam = {}
+	do
 	local camLock
 	local CAM_STEP = "NovaUI_CamHold"
 	local function unlockCam()
@@ -1804,6 +1969,8 @@ function Nova.CreateWindow(a, b)
 			c.Focus = CFrame.new(focus)
 		end)
 	end
+	Cam.lock, Cam.unlock = lockCam, unlockCam
+	end
 
 	local function qsOpen(p)
 		local old = QSel.m
@@ -1826,10 +1993,10 @@ function Nova.CreateWindow(a, b)
 		local ds = userScale
 		local rowH = QS.rowH
 		local rows = QS.rows
-		if rows % 2 == 0 then rows += 1 end
+		if rows % 2 == 0 then rows = rows + (1) end
 		rows = math.min(rows, (n % 2 == 1) and n or (n + 1))
 		local HEAD, FOOT = 34, QS.showHint and 26 or 8
-		while rows > 3 and (HEAD + rows * rowH + FOOT + 10) * ds > v.Y - 24 do rows -= 2 end
+		while rows > 3 and (HEAD + rows * rowH + FOOT + 10) * ds > v.Y - 24 do rows = rows - (2) end
 		local LH = rows * rowH
 		local W = math.min(QS.width, (v.X - 24) / ds)
 		local H = HEAD + LH + FOOT + 10
@@ -1938,15 +2105,16 @@ function Nova.CreateWindow(a, b)
 			pulse = 0, cancel = false, cancelAmt = 0, closing = false,
 		}
 		QSel.m = m
-		lockCam()
+		Cam.lock()
 		qsCounter(m)
 		m.pulse = 0.05
-		m.conn = RunService.RenderStepped:Connect(qsStep)
+		Clock.hooks.qs = function(dt) qsStep(dt) end
+		m.conn = { Disconnect = function() Clock.hooks.qs = nil end }
 		qsStep(1 / 60)
 
-		tw(box, 0.55 / sp, { Position = UDim2.fromOffset(cx, cy) }, Enum.EasingStyle.Back)
+		tw(box, 0.55 / sp, { Position = UDim2.fromOffset(cx, cy) }, E.outBack)
 		tw(box, 0.25 / sp, { GroupTransparency = 0 })
-		tw(boxScale, 0.5 / sp, { Scale = ds }, Enum.EasingStyle.Back)
+		tw(boxScale, 0.5 / sp, { Scale = ds }, E.outBack)
 		tw(hint, 0.2, { Size = UDim2.fromOffset(6, 120), BackgroundTransparency = 0.05, BackgroundColor3 = Th.accent })
 		return m
 	end
@@ -1977,11 +2145,11 @@ function Nova.CreateWindow(a, b)
 		local m = QSel.m
 		if not m or m.closing then return end
 		m.closing = true
-		unlockCam()
+		Cam.unlock()
 		local sp = QS.speed
 		task.delay(ran and 0.16 or 0, function()
 			if QSel.m ~= m then return end
-			tw(m.box, 0.38 / sp, { Position = UDim2.fromOffset(m.cx, vp().Y + m.H * userScale / 2 + 30) }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+			tw(m.box, 0.38 / sp, { Position = UDim2.fromOffset(m.cx, vp().Y + m.H * userScale / 2 + 30) }, E.inQuint)
 			tw(m.box, 0.28 / sp, { GroupTransparency = 1 })
 			tw(m.boxScale, 0.35 / sp, { Scale = 0.94 * userScale })
 			tw(m.dim, 0.3 / sp, { BackgroundTransparency = 1 })
@@ -2059,7 +2227,7 @@ function Nova.CreateWindow(a, b)
 				if along > math.abs(d.Y) and canWindow then
 					mode = "window"
 					swiping = true
-					token += 1
+					token = token + (1)
 					lastSide = side
 					layoutSize()
 					winPos = clampWin(winPos)
@@ -2088,7 +2256,7 @@ function Nova.CreateWindow(a, b)
 			end
 			swiping = false
 			if mode ~= "window" then return end
-			token += 1
+			token = token + (1)
 			local t = token
 			if prog > 0.3 then
 				state = "open"
@@ -2155,7 +2323,7 @@ function Nova.CreateWindow(a, b)
 			catcher.Visible = true
 			pop.Visible = true
 			tw(pop, 0.2, { GroupTransparency = 0 })
-			tw(popScale, 0.35, { Scale = 1 }, Enum.EasingStyle.Back)
+			tw(popScale, 0.35, { Scale = 1 }, E.outBack)
 		else
 			catcher.Visible = false
 			tw(pop, 0.18, { GroupTransparency = 1 })
@@ -2165,7 +2333,7 @@ function Nova.CreateWindow(a, b)
 	end
 	tap(dotsBtn, function() setPop(not popOpen) end,
 		function() tw(dotsScale, 0.1, { Scale = 0.88 }) end,
-		function() tw(dotsScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back) end)
+		function() tw(dotsScale, 0.3, { Scale = 1 }, E.outBack) end)
 	tap(catcher, function() setPop(false) end)
 	do
 		local hd, hu = hlFX(popHl)
@@ -2201,7 +2369,7 @@ function Nova.CreateWindow(a, b)
 			ups[#ups + 1] = function()
 				u1(0.25)
 				u2(0.25)
-				tw(inner, 0.25, { Size = (selected == o.key) and UDim2.fromOffset(10, 10) or UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Back)
+				tw(inner, 0.25, { Size = (selected == o.key) and UDim2.fromOffset(10, 10) or UDim2.fromOffset(0, 0) }, E.outBack)
 			end
 			local hd, hu = hlFX(hl)
 			tap(overlay(r), function() obj.Set(o.key) end, hd, hu)
@@ -2234,7 +2402,7 @@ function Nova.CreateWindow(a, b)
 	})
 	tap(backBtn, function() closeSub() end,
 		function() tw(backScale, 0.1, { Scale = 0.88 }) end,
-		function() tw(backScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back) end)
+		function() tw(backScale, 0.3, { Scale = 1 }, E.outBack) end)
 
 	local function SubPage()
 		local holder = new("Frame", {
@@ -2357,75 +2525,44 @@ function Nova.CreateWindow(a, b)
 		end
 		local qFinger, qFs = makeFinger(qPhone)
 
-		local gen, running = 0, false
-		local function alive(my) return running and gen == my and holder:IsDescendantOf(gui) end
-		local function sleep(my, t)
-			task.wait(t)
-			return alive(my)
-		end
-
-		local function gestureLoop(my)
-			local n = 0
-			while alive(my) do
-				local sides = (QS.openEdge == "Both") and { "right", "left" } or { string.lower(QS.openEdge) }
-				n = n % #sides + 1
-				local isR = sides[n] == "right"
-				gEdgeR.BackgroundTransparency = (QS.openEdge ~= "Left") and 0.3 or 1
-				gEdgeL.BackgroundTransparency = (QS.openEdge ~= "Right") and 0.3 or 1
-				local offX, inX = isR and 1.1 or -0.72, isR and 0.34 or 0.04
-				local edgeX, midX = isR and 0.93 or 0.07, isR and 0.6 or 0.4
-				panel.Position = UDim2.fromScale(offX, 0.5)
-				gFinger.Position = UDim2.fromScale(edgeX, 0.5)
-				fingerShow(gFinger, gFs, true)
-				if not sleep(my, 0.35) then return end
-				tw(gFinger, 0.8, { Position = UDim2.fromScale(midX, 0.5) })
-				tw(panel, 0.8, { Position = UDim2.fromScale(inX, 0.5) })
-				if not sleep(my, 0.9) then return end
-				fingerShow(gFinger, gFs, false)
-				if not sleep(my, 1.0) then return end
-				fingerShow(gFinger, gFs, true)
-				if not sleep(my, 0.3) then return end
-				tw(gFinger, 0.7, { Position = UDim2.fromScale(edgeX, 0.5) })
-				tw(panel, 0.7, { Position = UDim2.fromScale(offX, 0.5) }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-				if not sleep(my, 0.75) then return end
-				fingerShow(gFinger, gFs, false)
-				if not sleep(my, 0.6) then return end
-			end
-		end
-
-		local function quickLoop(my)
-			while alive(my) do
-				qBox.Position = UDim2.fromScale(0.5, 1.5)
-				qHl.Position = UDim2.fromOffset(6, 20)
-				qFinger.Position = UDim2.fromScale(0.92, 0.3)
-				fingerShow(qFinger, qFs, true)
-				if not sleep(my, 0.4) then return end
-				tw(qBox, 0.65, { Position = UDim2.fromScale(0.5, 0.5) }, Enum.EasingStyle.Back)
-				tw(qFinger, 1.5, { Position = UDim2.fromScale(0.92, 0.66) }, Enum.EasingStyle.Sine)
-				if not sleep(my, 0.8) then return end
-				tw(qHl, 0.28, { Position = UDim2.fromOffset(6, 40) })
-				if not sleep(my, 0.45) then return end
-				tw(qHl, 0.28, { Position = UDim2.fromOffset(6, 60) })
-				if not sleep(my, 0.7) then return end
-				fingerShow(qFinger, qFs, false)
-				tw(qHl, 0.12, { Size = UDim2.new(1, -8, 0, 18) })
-				if not sleep(my, 0.14) then return end
-				tw(qHl, 0.2, { Size = UDim2.new(1, -12, 0, 16) })
-				if not sleep(my, 0.3) then return end
-				tw(qBox, 0.45, { Position = UDim2.fromScale(0.5, 1.5) }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-				if not sleep(my, 1.1) then return end
-			end
+		-- poses are pure functions of the shared clock: p(t mod period)
+		local running = false
+		local function ph(t, a0, b0) return math.clamp((t - a0) / (b0 - a0), 0, 1) end
+		local function lerpN(a0, b0, x) return a0 + (b0 - a0) * x end
+		Clock.hooks.sketch = function(dt, now)
+			if not running or not holder:IsDescendantOf(gui) then return end
+			-- gesture phone
+			local P = SPEC.sketch.gesture
+			local cycle = math.floor(now / P)
+			local t = now - cycle * P
+			local sides = (QS.openEdge == "Both") and { "right", "left" } or { string.lower(QS.openEdge) }
+			local isR = sides[cycle % #sides + 1] == "right"
+			gEdgeR.BackgroundTransparency = (QS.openEdge ~= "Left") and 0.3 or 1
+			gEdgeL.BackgroundTransparency = (QS.openEdge ~= "Right") and 0.3 or 1
+			local offX, inX = isR and 1.1 or -0.72, isR and 0.34 or 0.04
+			local edgeX, midX = isR and 0.93 or 0.07, isR and 0.6 or 0.4
+			local k = E.outQuint(ph(t, 0.35, 1.15)) - E.inQuint(ph(t, 2.45, 3.15))
+			panel.Position = UDim2.fromScale(lerpN(offX, inX, k), 0.5)
+			gFinger.Position = UDim2.fromScale(lerpN(edgeX, midX, k), 0.5)
+			local fa = (ph(t, 0.2, 0.4) - ph(t, 1.15, 1.35)) + (ph(t, 2.3, 2.5) - ph(t, 3.15, 3.35))
+			fa = math.clamp(fa, 0, 1)
+			gFinger.BackgroundTransparency = 1 - 0.8 * fa
+			gFs.Transparency = 1 - 0.9 * fa
+			-- quick access phone
+			local P2 = SPEC.sketch.quick
+			local u = now % P2
+			local rise = E.outBack(ph(u, 0.4, 1.05)) - E.inQuint(ph(u, 2.4, 2.85))
+			qBox.Position = UDim2.fromScale(0.5, lerpN(1.5, 0.5, rise))
+			qFinger.Position = UDim2.fromScale(0.92, lerpN(0.3, 0.66, E.inOutSine(ph(u, 0.4, 1.9))))
+			local qa2 = ph(u, 0.2, 0.4) - ph(u, 1.95, 2.15)
+			qFinger.BackgroundTransparency = 1 - 0.8 * math.clamp(qa2, 0, 1)
+			qFs.Transparency = 1 - 0.9 * math.clamp(qa2, 0, 1)
+			qHl.Position = UDim2.fromOffset(6, 20 + 20 * E.outQuint(ph(u, 1.2, 1.48)) + 20 * E.outQuint(ph(u, 1.68, 1.96)))
+			qHl.Size = UDim2.new(1, -12 + 4 * math.sin(math.pi * ph(u, 2.0, 2.3)), 0, 16 + 2 * math.sin(math.pi * ph(u, 2.0, 2.3)))
 		end
 
 		local api = {}
-		function api.start()
-			if running then return end
-			running = true
-			gen += 1
-			local my = gen
-			task.spawn(gestureLoop, my)
-			task.spawn(quickLoop, my)
-		end
+		function api.start() running = true end
 		function api.stop() running = false end
 		return api
 	end
@@ -2663,7 +2800,7 @@ function Nova.CreateWindow(a, b)
 					bind(b, "TextColor3", key or "accent")
 					corner(b, "rCtl")
 					local sc = new("UIScale", { Parent = b })
-					tap(b, fn, function() tw(sc, 0.08, { Scale = 0.86 }) end, function() tw(sc, 0.25, { Scale = 1 }, Enum.EasingStyle.Back) end)
+					tap(b, fn, function() tw(sc, 0.08, { Scale = 0.86 }) end, function() tw(sc, 0.25, { Scale = 1 }, E.outBack) end)
 				end
 				mini("✕", 10, function()
 					table.remove(QA.order, idx)
@@ -2956,7 +3093,7 @@ function Nova.CreateWindow(a, b)
 			local f, k = base, 2
 			while flags[f] ~= nil do
 				f = base .. " " .. k
-				k += 1
+				k = k + (1)
 			end
 			return f
 		end
@@ -3070,6 +3207,8 @@ function Nova.CreateWindow(a, b)
 		return false
 	end
 	-- built-in settings (theme, size, DPI, Quick Access picks and gesture options) persist on their own
+	local SV = {}
+	do
 	local settingsOn = opts.SaveSettings ~= false
 	local settingsLoaded, settingsSaving = false, false
 	local function isSettingKey(k) return k:sub(1, 6) == "_nova." or k:sub(1, 3) == "_q." end
@@ -3138,6 +3277,13 @@ function Nova.CreateWindow(a, b)
 		end)
 	end
 
+	SV.on = settingsOn
+	SV.load = loadSettings
+	SV.snap = settingsSnapshot
+	SV.write = settingsWrite
+	SV.isLoaded = function() return settingsLoaded end
+	end
+
 	local function startAutosave()
 		if not autoName or autosaving then return end
 		autosaving = true
@@ -3157,7 +3303,7 @@ function Nova.CreateWindow(a, b)
 	-- Rayfield-style: call once at the end of your script (also runs by itself after 1.5s)
 	function Window:LoadConfiguration()
 		loadedOnce = true
-		loadSettings()
+		SV.load()
 		if autoName then cfgLoad(autoName) else Window:LoadAutoConfig() end
 		startAutosave()
 	end
@@ -3206,14 +3352,15 @@ function Nova.CreateWindow(a, b)
 	function Window:Destroy()
 		if Window.Destroyed then return end
 		Window.Destroyed = true
-		if settingsOn and settingsLoaded then
-			local ok, snap = pcall(settingsSnapshot)
-			if ok then settingsWrite(snap) end
+		if SV.on and SV.isLoaded() then
+			local ok, snap = pcall(SV.snap)
+			if ok then SV.write(snap) end
 		end
 		for _, fn in ipairs(destroyHandlers) do pcall(fn) end
 		for _, c in ipairs(conns) do c:Disconnect() end
 		if QSel.m and QSel.m.conn then QSel.m.conn:Disconnect() end
-		unlockCam()
+		Cam.unlock()
+		Clock.hooks.fps, Clock.hooks.qs, Clock.hooks.sketch = nil, nil, nil
 		gui:Destroy()
 		if Nova.Active == Window then Nova.Active = nil end
 	end
@@ -3232,7 +3379,7 @@ function Nova.CreateWindow(a, b)
 		end)
 	end
 	task.delay(0.8, function()
-		if not Window.Destroyed then loadSettings() end
+		if not Window.Destroyed then SV.load() end
 	end)
 	if autoName then
 		task.delay(1.5, function()
