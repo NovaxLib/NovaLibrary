@@ -99,7 +99,7 @@ local M = {
 		depthK = 0.3,             -- lens depth as a fraction of the short side (cap 44 px at the default)
 		pixels = 1500,            -- image pixel budget per pane (quality)
 		live = 2, idleMs = 2.0,   -- while still: 0 off, 1 smart (static scenes polled cheaply), 2 always; ms/frame of rays
-		tint = 0.28,              -- opacity of the dark tint behind the text (0 = none)
+		tint = 0.40,              -- opacity of the dark tint behind the text (0 = none)
 		ctl = 30,                 -- how transparent buttons/toggles/cards are (0..100)
 		gloss = 100, edge = 100,  -- liquid gloss on controls, edge light strength (percent)
 	},
@@ -3293,7 +3293,7 @@ function Nova.CreateWindow(a, b)
 			GS("Color split (rim)", 0, 20, 6, 1, "%", "aber", function(v) RGE.set("aberration", v / 100, true) end)
 			GS("Rim light", 0, 200, 100, 10, "%", "rim", function(v) RGE.set("fresnel", 0.2 * v / 100, true); RGE.set("glare", 0.45 * v / 100, true) end)
 			GS("Edge glow", 0, 200, 100, 10, "%", "edge", function(v) RGE.set("edge", v) end)
-			GS("Window tint", 0, 80, 28, 2, "%", "tint", function(v) RGE.set("tint", v / 100) end)
+			GS("Window tint", 0, 80, 40, 2, "%", "tint", function(v) RGE.set("tint", v / 100) end)
 			GS("Control transparency", 0, 100, 30, 5, "%", "ctl", function(v) RGE.set("ctl", v) end)
 			GS("Control gloss", 0, 200, 100, 10, "%", "gloss", function(v) RGE.set("gloss", v) end)
 			Segmented(glassSec, { Options = { "Low", "Balanced", "High" }, Default = "Balanced", Flag = "_nova.g_quality",
