@@ -1,5 +1,5 @@
 --[[
-	NOVA UI LIBRARY  v2.0  (spec-driven rebuild)
+	NOVA UI LIBRARY  v2.2  (spec-driven rebuild + Liquid Glass style, simulated + real refraction)
 	Touch-first UI library for Roblox (iOS / ColorOS look).  License: MIT
 
 	LOAD
@@ -72,6 +72,452 @@ local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 local HttpService = game:GetService("HttpService")
+
+----------------------------------------------------------------------
+-- REAL GLASS ENGINE (Glass style, real refraction)
+-- Roblox has no screen-read API, so the backdrop is rebuilt by raycasts into an EditableImage
+-- (it shows the 3D WORLD behind the pane, not other GUI). Everything here is optional: if EditableImage is
+-- unavailable, or the device is too slow, the engine switches itself off and the simulated Glass look stays.
+----------------------------------------------------------------------
+local RGE = (function()
+local AssetService = game:GetService("AssetService")
+local Lighting = game:GetService("Lighting")
+local Workspace, RunService = game:GetService("Workspace"), game:GetService("RunService")
+local M = {
+	frost = 0.6,              -- 0 liquid .. 1 full frost (default 60%)
+	enabled = true,           -- user switch (Settings > Appearance > Real glass)
+	supported = nil,          -- nil until probed
+	failed = nil,             -- reason string when the governor switched it off
+	rayMsMoving = 2.0,        -- ms/frame of raycasts while the view moves (split between visible panes)
+	rayMsStill = 8.0,         -- ms/frame burst right after the view stops (repaint finishes in a few frames)
+	limitMs = 16,             -- governor: if a moving frame costs more than this on average for ~1.5 s, real glass turns itself off
+	blendMoving = 0.6, blendStill = 0.7,
+	panes = {}, onChange = function() end, styleOn = function() return true end,
+}
+local CFG = {
+	refract = 1.1, zoom = 0.96, ripple = 2.2, aberration = 0.06,
+	fresnel = 0.2, glare = 0.45, lightX = -0.62, lightY = -0.78,
+}
+local floor, sqrt, abs, sin, cos = math.floor, math.sqrt, math.abs, math.sin, math.cos
+local function smooth(t) return t * t * (3 - 2 * t) end
+
+local function newGeometry(P)
+	local W, H, R, T, S = P.W, P.H, P.R, P.T, P.S
+	local ow, oh = floor(W / S), floor(H / S)
+	local gw, gh = floor(W / P.cell) + 1, floor(H / P.cell) + 1
+	local n = ow * oh
+	local G = { ow = ow, oh = oh, gw = gw, gh = gh, n = n, scale = S, inner = {}, rimL = {}, nin = 0, nrim = 0,
+		ad = {}, ap = {}, iG = {}, a1 = {}, a2 = {}, a3 = {}, a4 = {},
+		iR = {}, r1 = {}, r2 = {}, r3 = {}, r4 = {}, iB = {}, b1 = {}, b2 = {}, b3 = {}, b4 = {} }
+	local halfx, halfy = W / 2, H / 2
+	local lx, ly = CFG.lightX, CFG.lightY
+	local zoom, rp = CFG.zoom, CFG.ripple
+	local function coords(px, py, nx, ny, d, rx, ry)
+		local qx = halfx + (px - halfx) * zoom - nx * d + rx
+		local qy = halfy + (py - halfy) * zoom - ny * d + ry
+		local fx = math.min(gw - 1, math.max(0, qx / W * (gw - 1)))
+		local fy = math.min(gh - 1, math.max(0, qy / H * (gh - 1)))
+		local x0, y0 = math.min(floor(fx), gw - 2), math.min(floor(fy), gh - 2)
+		local tx, ty = smooth(fx - x0), smooth(fy - y0)
+		return y0 * gw + x0 + 1, (1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty
+	end
+	for oy = 0, oh - 1 do
+		local py = (oy + 0.5) * S
+		for ox = 0, ow - 1 do
+			local p = oy * ow + ox + 1
+			local px = (ox + 0.5) * S
+			local cx, cy = px - halfx, py - halfy
+			local qx, qy = abs(cx) - (halfx - R), abs(cy) - (halfy - R)
+			local nx, ny, sdf
+			if qx > 0 and qy > 0 then
+				local l = sqrt(qx * qx + qy * qy)
+				sdf = l - R
+				nx, ny = qx / l * (cx < 0 and -1 or 1), qy / l * (cy < 0 and -1 or 1)
+			else
+				sdf = math.max(qx, qy) - R
+				local ex, ey = (cx < 0 and -1 or 1), (cy < 0 and -1 or 1)
+				local wx, wy = math.max(0, qx + 14), math.max(0, qy + 14)
+				local l = sqrt(wx * wx + wy * wy)
+				if l < 1e-6 then nx, ny = 0, 0 else nx, ny = wx / l * ex, wy / l * ey end
+			end
+			local t = math.min(1, math.max(0, -sdf) / T)
+			local a
+			a = 1
+			if a > 0.02 then
+				G.ap[p] = floor(a * 255) * 16777216
+				local bend = (1 - smooth(t)) ^ 2.1 * T * CFG.refract
+				local rx, ry = rp * sin(py * 0.052 + px * 0.021), rp * cos(px * 0.047 - py * 0.019)
+				G.iG[p], G.a1[p], G.a2[p], G.a3[p], G.a4[p] = coords(px, py, nx, ny, bend, rx, ry)
+				local rim = 1 - t
+				local dot = nx * lx + ny * ly
+				G.ad[p] = 255 * (rim ^ 3 * CFG.fresnel + (math.max(0, dot) ^ 5 + 0.5 * math.max(0, -dot) ^ 5) * rim ^ 2 * CFG.glare)
+				if t < 0.45 then
+					G.nrim = G.nrim + 1; G.rimL[G.nrim] = p
+					G.iR[p], G.r1[p], G.r2[p], G.r3[p], G.r4[p] = coords(px, py, nx, ny, bend * (1 + CFG.aberration), rx, ry)
+					G.iB[p], G.b1[p], G.b2[p], G.b3[p], G.b4[p] = coords(px, py, nx, ny, bend * (1 - CFG.aberration), rx, ry)
+				else
+					G.nin = G.nin + 1; G.inner[G.nin] = p
+				end
+			end
+		end
+	end
+	return G
+end
+
+local function bakeClear(G, write)
+	for p = 1, G.n do write((p - 1) * 4, 0) end
+end
+
+-- rebuild from the grid (values 0..255). write(byteOffset, packedRGBA)
+local function rebuild(G, src, write)
+	local gw = G.gw
+	local ad, ap = G.ad, G.ap
+	local iG, a1, a2, a3, a4 = G.iG, G.a1, G.a2, G.a3, G.a4
+	local sr, sg, sb = src.r, src.g, src.b
+	local list, floor = G.inner, floor
+	for k = 1, G.nin do
+		local p = list[k]
+		local i = iG[p]
+		local w1, w2, w3, w4 = a1[p], a2[p], a3[p], a4[p]
+		local i2, i3, i4 = i + 1, i + gw, i + gw + 1
+		local d = ad[p]
+		local R8 = floor(sr[i] * w1 + sr[i2] * w2 + sr[i3] * w3 + sr[i4] * w4 + d)
+		local G8 = floor(sg[i] * w1 + sg[i2] * w2 + sg[i3] * w3 + sg[i4] * w4 + d)
+		local B8 = floor(sb[i] * w1 + sb[i2] * w2 + sb[i3] * w3 + sb[i4] * w4 + d)
+		if R8 > 255 then R8 = 255 end
+		if G8 > 255 then G8 = 255 end
+		if B8 > 255 then B8 = 255 end
+		write((p - 1) * 4, R8 + G8 * 256 + B8 * 65536 + ap[p])
+	end
+	local iR, r1, r2, r3, r4, iB, b1, b2, b3, b4 = G.iR, G.r1, G.r2, G.r3, G.r4, G.iB, G.b1, G.b2, G.b3, G.b4
+	list = G.rimL
+	for k = 1, G.nrim do
+		local p = list[k]
+		local i = iG[p]
+		local d = ad[p]
+		local G8 = floor(sg[i] * a1[p] + sg[i + 1] * a2[p] + sg[i + gw] * a3[p] + sg[i + gw + 1] * a4[p] + d)
+		i = iR[p]
+		local R8 = floor(sr[i] * r1[p] + sr[i + 1] * r2[p] + sr[i + gw] * r3[p] + sr[i + gw + 1] * r4[p] + d)
+		i = iB[p]
+		local B8 = floor(sb[i] * b1[p] + sb[i + 1] * b2[p] + sb[i + gw] * b3[p] + sb[i + gw + 1] * b4[p] + d)
+		if R8 > 255 then R8 = 255 end
+		if G8 > 255 then G8 = 255 end
+		if B8 > 255 then B8 = 255 end
+		write((p - 1) * 4, R8 + G8 * 256 + B8 * 65536 + ap[p])
+	end
+end
+
+-- Camera-delta prediction: scroll the cached backdrop by whole cells so it follows the view at once.
+-- nx, ny = cells the CONTENT moved by. Cells that scroll in from outside are queued for a priority ray.
+-- grid/tmp = { r, g, b }; stale = array of cell indices; returns the new stale count.
+local function shiftGrid(grid, tmp, gw, gh, nx, ny, stale, nstale)
+	if nx == 0 and ny == 0 then return nstale end
+	local gr, gg, gb, tr, tg, tb = grid.r, grid.g, grid.b, tmp.r, tmp.g, tmp.b
+	for y = 0, gh - 1 do
+		local sy = y - ny
+		local syc = sy < 0 and 0 or (sy > gh - 1 and gh - 1 or sy)
+		for x = 0, gw - 1 do
+			local sx = x - nx
+			local sxc = sx < 0 and 0 or (sx > gw - 1 and gw - 1 or sx)
+			local o, so = y * gw + x + 1, syc * gw + sxc + 1
+			tr[o], tg[o], tb[o] = gr[so], gg[so], gb[so]
+			if sx ~= sxc or sy ~= syc then nstale = nstale + 1; stale[nstale] = o end
+		end
+	end
+	grid.r, grid.g, grid.b, tmp.r, tmp.g, tmp.b = tr, tg, tb, gr, gg, gb
+	return nstale
+end
+
+local FROST_VER = 0
+local function blurLines(a, b, s0, st, len, nl, ls, rad)
+	local n = 2 * rad + 1
+	for l = 0, nl - 1 do
+		local base = s0 + l * ls
+		local sum = 0
+		for k = -rad, rad do local kk = k < 0 and 0 or (k > len - 1 and len - 1 or k); sum = sum + a[base + kk * st] end
+		for p = 0, len - 1 do
+			b[base + p * st] = sum / n
+			local hi, lo = p + rad + 1, p - rad
+			if hi > len - 1 then hi = len - 1 end
+			if lo < 0 then lo = 0 end
+			sum = sum + a[base + hi * st] - a[base + lo * st]
+		end
+	end
+end
+local TINT = { r = 226, g = 238, b = 252 }
+local function frostGrid(p, f)
+	local gw, gh, total = p.gw, p.gh, p.total
+	local rad = floor(f * 5 + 0.5)
+	local veil = f * 0.34
+	for _, ch in ipairs({ "r", "g", "b" }) do
+		local src, t, o = p.grid[ch], p.fr.t[ch], p.fr.o[ch]
+		if rad > 0 then
+			blurLines(src, t, 1, 1, gw, gh, gw, rad)   -- rows
+			blurLines(t, o, 1, gw, gh, gw, 1, rad)     -- columns
+		else
+			for i = 1, total do o[i] = src[i] end
+		end
+		local tint = TINT[ch]
+		for i = 1, total do o[i] = o[i] * (1 - veil) + tint * veil end
+	end
+	return p.fr.o
+end
+
+local SKY_TOP, SKY_HOR = Color3.fromRGB(86, 140, 214), Color3.fromRGB(176, 204, 236)
+local params = RaycastParams.new()
+local sun, amb = Vector3.new(0, 1, 0), Color3.new()
+local function sampleWorld(cam, sx, sy) -- 0..255
+	local ray = cam:ViewportPointToRay(sx, sy)
+	local origin, dir = ray.Origin, ray.Direction
+	local terrain = Workspace.Terrain
+	for _ = 1, 3 do
+		local hit = Workspace:Raycast(origin, dir * 900, params)
+		if not hit then
+			local c = SKY_HOR:Lerp(SKY_TOP, math.clamp(dir.Y * 1.6, 0, 1))
+			return c.R * 255, c.G * 255, c.B * 255
+		end
+		local inst = hit.Instance
+		if inst ~= terrain and inst.Transparency > 0.85 then
+			origin = hit.Position + dir * 0.05
+		else
+			local c = (inst == terrain) and terrain:GetMaterialColor(hit.Material) or inst.Color
+			local shade = 0.45 + 0.55 * math.max(0, hit.Normal:Dot(sun))
+			return math.min(255, (c.R * shade + amb.R * 0.15) * 255), math.min(255, (c.G * shade + amb.G * 0.15) * 255), math.min(255, (c.B * shade + amb.B * 0.15) * 255)
+		end
+	end
+	return 128, 140, 166
+end
+
+function M.probe()
+	if M.supported ~= nil then return M.supported end
+	local ok, e = pcall(function()
+		local i = AssetService:CreateEditableImage({ Size = Vector2.new(4, 4) })
+		local b = buffer.create(64)
+		i:WritePixelsBuffer(Vector2.zero, Vector2.new(4, 4), b)
+		i:Destroy()
+		return true
+	end)
+	M.supported = (ok and e) and true or false
+	return M.supported
+end
+function M.active() return M.supported == true and M.enabled and not M.failed and M.styleOn() end
+
+local function radiusPx(obj, minD)
+	local uc = obj:FindFirstChildOfClass("UICorner")
+	local us = obj:FindFirstChildOfClass("UIScale")
+	local sc = us and us.Scale or 1
+	local r = uc and uc.CornerRadius or UDim.new(0, 12)
+	return math.min(minD / 2, r.Offset * sc + r.Scale * minD)
+end
+
+local function destroyImage(p)
+	if p.ei then pcall(function() p.ei:Destroy() end); p.ei = nil end
+	if p.img then p.img:Destroy(); p.img = nil end
+	p.G = nil
+end
+
+-- (re)build the per-pane state for the pane's current size
+local function build(p)
+	local obj = p.obj
+	local sz = obj.AbsoluteSize
+	local W, H = floor(sz.X + 0.5), floor(sz.Y + 0.5)
+	if W < 24 or H < 16 then return false end
+	local minD = math.min(W, H)
+	local P = { W = W, H = H, R = radiusPx(obj, minD), T = math.clamp(minD * 0.3, 8, 44),
+		cell = math.max(4, math.ceil(math.max(W, H) / 56)), S = math.clamp(math.ceil(math.sqrt(W * H / 1500)), 3, 12) }
+	local ok, G = pcall(newGeometry, P)
+	if not ok then return false end
+	local ok2, e = pcall(function() return AssetService:CreateEditableImage({ Size = Vector2.new(G.ow, G.oh) }) end)
+	if not ok2 or not e then M.supported = false; return false end
+	destroyImage(p)
+	p.G, p.ei, p.W, p.H = G, e, W, H
+	p.buf = buffer.create(G.ow * G.oh * 4)
+	local b = p.buf
+	for o = 0, G.n * 4 - 4, 4 do buffer.writeu32(b, o, 0) end
+	p.write = function(off, v) buffer.writeu32(b, off, v) end
+	local img = Instance.new("ImageLabel")
+	img.Name = "RealGlass"; img.BackgroundTransparency = 1; img.Size = UDim2.fromScale(1, 1); img.ZIndex = -1; img.Active = false
+	img.BorderSizePixel = 0; img.ImageContent = Content.fromObject(e); img.Parent = obj
+	p.img = img
+	local gw, gh = G.gw, G.gh
+	p.gw, p.gh, p.total = gw, gh, gw * gh
+	local total = p.total
+	p.grid = { r = {}, g = {}, b = {} }; p.tmp = { r = {}, g = {}, b = {} }
+	p.fr = { t = { r = {}, g = {}, b = {} }, o = { r = {}, g = {}, b = {} } }
+	for i = 1, total do
+		p.grid.r[i], p.grid.g[i], p.grid.b[i] = 128, 140, 166
+		p.tmp.r[i], p.tmp.g[i], p.tmp.b[i] = 0, 0, 0
+		for _, k in ipairs({ "r", "g", "b" }) do p.fr.t[k][i] = 0; p.fr.o[k][i] = 0 end
+	end
+	-- repaint order: coarse lattice first, then the rest, both spread out
+	local order, norder = {}, 0
+	for _, coarse in ipairs({ true, false }) do
+		local list, m = {}, 0
+		for c = 0, total - 1 do
+			local gx, gy = c % gw, floor(c / gw)
+			if ((gx % 2 == 0) and (gy % 2 == 0)) == coarse then m = m + 1; list[m] = c end
+		end
+		local st = 7
+		while m % st == 0 do st = st + 2 end
+		for k = 0, m - 1 do norder = norder + 1; order[norder] = list[(k * st) % m + 1] end
+	end
+	p.order, p.norder, p.cursor = order, norder, 0
+	p.stale, p.nstale = {}, 0
+	p.accX, p.accY = 0, 0
+	p.settle, p.movingFrames = total * 2, 0
+	p.lastIdle = os.clock()
+	p.frostVer = -1
+	p.lastPos = nil
+	p.sizeSince = nil
+	return true
+end
+
+local function paneVisible(obj)
+	if not obj.Parent or not obj.Visible then return false end
+	local gt = obj:IsA("CanvasGroup") and obj.GroupTransparency or 0
+	return gt < 0.97
+end
+
+local conn
+local costEma, slow = 0, 0
+local lastActive = nil
+local function setActive()
+	local a = M.active()
+	if a == lastActive then return end
+	lastActive = a
+	for _, p in ipairs(M.panes) do if p.img then p.img.Visible = a end end
+	pcall(M.onChange, a)
+end
+
+local function doPane(p, cam, share)
+	local guiOff, mv = Vector2.zero, false
+		local obj = p.obj
+		local sz, pos = obj.AbsoluteSize, obj.AbsolutePosition + guiOff
+		-- (re)bake when the size really changed and has been stable for a moment (animations scale the pane)
+		if not p.G then
+			if not build(p) then return false end
+		elseif abs(sz.X - p.W) > p.W * 0.08 or abs(sz.Y - p.H) > p.H * 0.08 then
+			p.sizeSince = p.sizeSince or os.clock()
+			if os.clock() - p.sizeSince > 0.3 then if not build(p) then return false end end
+		else
+			p.sizeSince = nil
+		end
+		local G = p.G
+		local gw, gh, total = p.gw, p.gh, p.total
+		local W, H = math.max(1, sz.X), math.max(1, sz.Y)
+		local cellW, cellH = W / (gw - 1), H / (gh - 1)
+		local center = Vector2.new(pos.X + W / 2, pos.Y + H / 2)
+		local cf = cam.CFrame
+		if not p.lastCF then
+			p.lastCF, p.lastPos = cf, pos
+			p.prevDir = cam:ViewportPointToRay(center.X, center.Y).Direction
+		end
+		if cf ~= p.lastCF or pos ~= p.lastPos or abs(W - (p.lastW or W)) > 0.5 then
+			local wp = cam:WorldToViewportPoint(cf.Position + p.prevDir * 500)
+			p.accX, p.accY = p.accX + (wp.X - center.X), p.accY + (wp.Y - center.Y)
+			local nx, ny = p.accX / cellW, p.accY / cellH
+			nx, ny = nx >= 0 and floor(nx) or -floor(-nx), ny >= 0 and floor(ny) or -floor(-ny)
+			if nx ~= 0 or ny ~= 0 then
+				p.accX, p.accY = p.accX - nx * cellW, p.accY - ny * cellH
+				p.nstale = shiftGrid(p.grid, p.tmp, gw, gh, nx, ny, p.stale, p.nstale)
+			end
+			p.lastCF, p.lastPos, p.movingFrames, p.settle = cf, pos, 6, total * 2
+		elseif p.settle == 0 and p.movingFrames == 0 and os.clock() - p.lastIdle > 1 then
+			p.lastIdle, p.settle = os.clock(), total * 2
+		end
+		p.lastW = W
+		local fv = M.frost
+		local dirty = p.frostVer ~= FROST_VER
+		if not (p.settle == 0 and p.movingFrames == 0 and not dirty) then
+			local moving = p.movingFrames > 0
+			if moving then p.movingFrames = p.movingFrames - 1; mv = true end
+			local tEnd = os.clock() + (moving and M.rayMsMoving or M.rayMsStill) * share / 1000
+			local bl = moving and M.blendMoving or M.blendStill
+			local n = 0
+			local grid, stale = p.grid, p.stale
+			local order, norder = p.order, p.norder
+			while n < total and (p.settle > 0 or moving) do
+				local c
+				local wasStale = p.nstale > 0
+				if wasStale then c = stale[p.nstale] - 1; p.nstale = p.nstale - 1
+				else c = order[p.cursor + 1]; p.cursor = (p.cursor + 1) % norder end
+				local gx, gy = c % gw, floor(c / gw)
+				local i = c + 1
+				local r, g, b = sampleWorld(cam, pos.X + gx * cellW, pos.Y + gy * cellH)
+				local k = wasStale and 1 or bl
+				grid.r[i], grid.g[i], grid.b[i] = grid.r[i] + (r - grid.r[i]) * k, grid.g[i] + (g - grid.g[i]) * k, grid.b[i] + (b - grid.b[i]) * k
+				n = n + 1
+				if n % 6 == 0 and os.clock() > tEnd then break end
+			end
+			p.settle = math.max(0, p.settle - n)
+			p.prevDir = cam:ViewportPointToRay(center.X, center.Y).Direction
+			rebuild(G, fv > 0.01 and frostGrid(p, fv) or p.grid, p.write)
+			p.ei:WritePixelsBuffer(Vector2.zero, Vector2.new(G.ow, G.oh), p.buf)
+			p.frostVer = FROST_VER
+		end
+	return mv
+end
+
+local function step(dt)
+	local act = M.active()
+	if act ~= lastActive then setActive() end
+	if not act then return end
+	local vis = {}
+	for i = #M.panes, 1, -1 do
+		local p = M.panes[i]
+		if not p.obj:IsDescendantOf(game) then destroyImage(p); table.remove(M.panes, i)
+		elseif paneVisible(p.obj) then vis[#vis + 1] = p end
+	end
+	if #vis == 0 then return end
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+	local t0 = os.clock()
+	sun, amb = Lighting:GetSunDirection(), Lighting.Ambient
+	local share = 1 / #vis
+	local anyMoving = false
+	for _, p in ipairs(vis) do
+		if doPane(p, cam, share) then anyMoving = true end
+	end
+	if anyMoving then
+		local ms = (os.clock() - t0) * 1000
+		costEma = costEma == 0 and ms or costEma * 0.92 + ms * 0.08
+		M.costMs = costEma
+		if costEma > M.limitMs then slow = slow + 1 else slow = math.max(0, slow - 2) end
+		if slow > 90 then
+			M.failed = "too slow on this device (" .. string.format("%.1f", costEma) .. " ms/frame)"
+			for _, p in ipairs(M.panes) do destroyImage(p) end
+			setActive()
+			pcall(warn, "[NovaUI] Real glass switched off: " .. M.failed .. ". Using the simulated Glass look.")
+		end
+	end
+end
+
+function M.attach(obj)
+	M.probe()
+	local p = { obj = obj }
+	M.panes[#M.panes + 1] = p
+	if not conn then
+		conn = RunService.Heartbeat:Connect(function(dt)
+			local ok, err = pcall(step, dt)
+			if not ok then
+				M.failed = "error: " .. tostring(err)
+				for _, q in ipairs(M.panes) do destroyImage(q) end
+				setActive()
+				pcall(warn, "[NovaUI] Real glass switched off (" .. M.failed .. "). Using the simulated Glass look.")
+			end
+		end)
+	end
+	return p
+end
+function M.setFrost(f) M.frost = math.clamp(f, 0, 1); FROST_VER = FROST_VER + 1 end
+function M.setEnabled(b)
+	M.enabled = b and true or false
+	if b and M.failed then M.failed = nil; slow = 0; costEma = 0 end
+	setActive()
+end
+return M
+end)()
+
 
 ----------------------------------------------------------------------
 -- SPEC  (all layout and timing constants)
@@ -302,16 +748,45 @@ function Nova.CreateWindow(a, b)
 		iOS = { rWin = UDim.new(0, 22), rCard = UDim.new(0, 12), rCtl = UDim.new(0, 8) },
 		ColorOS = { rWin = UDim.new(0, 30), rCard = UDim.new(0, 20), rCtl = UDim.new(0, 14) },
 	}
-	local cfg = { style = opts.Style or "iOS", mode = opts.Mode or "Dark", accent = opts.Accent }
+	Palettes.Glass = {
+		Dark = {
+			bg = RGB(14, 20, 36), card = RGB(255, 255, 255), card2 = RGB(255, 255, 255),
+			text = RGB(255, 255, 255), sub = RGB(196, 204, 222), line = RGB(255, 255, 255),
+			accent = RGB(64, 156, 255), on = RGB(52, 211, 100), off = RGB(96, 104, 126),
+			knob = RGB(255, 255, 255), seg = RGB(255, 255, 255), danger = RGB(255, 100, 90),
+			winA = 0.2, cardA = 0.88, wellA = 0.84, segA = 0.55, notA = 0.2, popA = 0.2, pillA = 0.22, boxA = 0.2,
+		},
+		Light = {
+			bg = RGB(236, 242, 252), card = RGB(255, 255, 255), card2 = RGB(255, 255, 255),
+			text = RGB(18, 24, 38), sub = RGB(84, 94, 116), line = RGB(255, 255, 255),
+			accent = RGB(0, 122, 255), on = RGB(52, 199, 89), off = RGB(190, 198, 214),
+			knob = RGB(255, 255, 255), seg = RGB(255, 255, 255), danger = RGB(240, 70, 60),
+			winA = 0.18, cardA = 0.45, wellA = 0.4, segA = 0.05, notA = 0.15, popA = 0.15, pillA = 0.18, boxA = 0.15,
+		},
+	}
+	Shapes.Glass = { rWin = UDim.new(0, 30), rCard = UDim.new(0, 20), rCtl = UDim.new(0, 15) }
+	local cfg = { style = opts.Style or "Glass", mode = opts.Mode or "Dark", accent = opts.Accent }
 	if not Palettes[cfg.style] then cfg.style = "iOS" end
 	if not (Palettes[cfg.style] and Palettes[cfg.style][cfg.mode]) then cfg.mode = "Dark" end
 	local Th = {}
 	local function buildTheme()
 		Th = {}
+		local RGBA_DEFAULT = { winA = 0.04, cardA = 0, wellA = 0, segA = 0, notA = 0.05, popA = 0, pillA = 0.05, boxA = 0 }
+		for k, v in pairs(RGBA_DEFAULT) do Th[k] = v end
 		for k, v in pairs(Palettes[cfg.style][cfg.mode]) do Th[k] = v end
 		for k, v in pairs(Shapes[cfg.style]) do Th[k] = v end
 		if cfg.accent then Th.accent = cfg.accent end
+		-- real glass is drawing the backdrop: the simulated tint steps back so the refraction shows through
+		-- (dark tint kept so text stays readable). When real glass is off/unavailable the simulated values above stay.
+		if cfg.style == "Glass" and RGE.active() then
+			local d = cfg.mode == "Dark"
+			Th.winA = d and 0.5 or 0.55
+			Th.pillA = d and 0.42 or 0.5
+			Th.boxA = d and 0.45 or 0.5
+		end
 	end
+	RGE.styleOn = function() return cfg.style == "Glass" end
+	RGE.probe()
 	buildTheme()
 
 	----------------------------------------------------------------------
@@ -370,7 +845,12 @@ function Nova.CreateWindow(a, b)
 		end
 	end
 
+	local glassFns = {}
 	local function applyTheme(animate)
+		for i = #glassFns, 1, -1 do
+			local f = glassFns[i]
+			if not f.o:IsDescendantOf(gui) then table.remove(glassFns, i) else f.o[f.prop] = f.get() end
+		end
 		for i = #reg, 1, -1 do
 			local e = reg[i]
 			if not e.obj:IsDescendantOf(gui) then
@@ -382,6 +862,8 @@ function Nova.CreateWindow(a, b)
 			end
 		end
 	end
+	-- real glass switched on/off (device too slow, EditableImage missing, user toggle): re-tint the surfaces
+	RGE.onChange = function() buildTheme(); applyTheme(false) end
 
 	local function font(w) return Font.new("rbxasset://fonts/families/GothamSSm.json", w or Enum.FontWeight.Medium) end
 	local function isPress(i) return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch end
@@ -503,6 +985,55 @@ function Nova.CreateWindow(a, b)
 		return c
 	end
 
+	----------------------------------------------------------------------
+	-- LIQUID GLASS  (simulated: no real backdrop blur exists in Roblox GUI)
+	-- translucent tint + bright specular edge + sheen + inner glow
+	----------------------------------------------------------------------
+	local Gl = {}
+	do
+	local WHITE = Color3.new(1, 1, 1)
+	local NSK = NumberSequenceKeypoint.new
+	local function isGlass() return cfg.style == "Glass" end
+	local function notGlass() return cfg.style ~= "Glass" end
+	local function gOn(o, prop, get)
+		glassFns[#glassFns + 1] = { o = o, prop = prop, get = get }
+		o[prop] = get()
+	end
+	-- hide a classic outline while the glass style is active
+	function Gl.noStroke(st) gOn(st, "Enabled", notGlass) end
+	-- mode: "frame" (colour sheen on a plain frame), "edge" (edge only, for text objects), "group" (sheen overlay for CanvasGroups)
+	function Gl.glass(obj, rkey, mode, akey)
+		if akey then bind(obj, "BackgroundTransparency", akey) end
+		local edge = new("UIStroke", {
+			Name = "GlassEdge", Thickness = 1.2, Transparency = 0.3, Color = WHITE,
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = obj,
+		})
+		new("UIGradient", { Rotation = 45, Transparency = NumberSequence.new({ NSK(0, 0), NSK(0.45, 0.72), NSK(0.55, 0.72), NSK(1, 0.15) }), Parent = edge })
+		gOn(edge, "Enabled", isGlass)
+		if mode == "frame" then
+			local g = new("UIGradient", { Name = "GlassSheen", Rotation = 90, Color = ColorSequence.new(WHITE, Color3.new(0.84, 0.88, 0.96)), Parent = obj })
+			gOn(g, "Enabled", isGlass)
+		elseif mode == "group" then
+			local ov = new("Frame", {
+				Name = "GlassSheen", Size = UDim2.new(1, -2, 1, -2), Position = UDim2.fromOffset(1, 1),
+				BackgroundColor3 = WHITE, BorderSizePixel = 0, Active = false, Parent = obj,
+			})
+			if typeof(rkey) == "UDim" then
+				new("UICorner", { CornerRadius = rkey, Parent = ov })
+			elseif rkey then
+				local c = new("UICorner", { Parent = ov })
+				bind(c, "CornerRadius", rkey)
+			else
+				new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = ov })
+			end
+			new("UIGradient", { Rotation = 90, Transparency = NumberSequence.new({ NSK(0, 0.78), NSK(0.3, 0.92), NSK(1, 0.97) }), Parent = ov })
+			local glow = new("UIStroke", { Thickness = 1.5, Color = WHITE, Transparency = 0.7, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = ov })
+			new("UIGradient", { Rotation = 90, Transparency = NumberSequence.new({ NSK(0, 0.1), NSK(0.5, 0.9), NSK(1, 0.45) }), Parent = glow })
+			gOn(ov, "Visible", isGlass)
+		end
+	end
+	end
+
 	local function text(parent, str, size, weight, key, extra)
 		local l = new("TextLabel", {
 			BackgroundTransparency = 1, Text = str, TextSize = size, FontFace = font(weight),
@@ -534,8 +1065,11 @@ function Nova.CreateWindow(a, b)
 	})
 	bind(win, "BackgroundColor3", "bg")
 	corner(win, "rWin")
+	Gl.glass(win, "rWin", "group", "winA")
+	RGE.attach(win)
 	local winStroke = new("UIStroke", { Thickness = 1, Transparency = 0.3, Parent = win })
 	bind(winStroke, "Color", "line")
+	Gl.noStroke(winStroke)
 	local winScale = new("UIScale", { Parent = win })
 
 	local userScale = 1
@@ -588,6 +1122,7 @@ function Nova.CreateWindow(a, b)
 		bind(b, "BackgroundColor3", "card2")
 		bind(b, "TextColor3", "sub")
 		corner(b)
+		Gl.glass(b, nil, "edge", "wellA")
 		local sc = new("UIScale", { Parent = b })
 		local d, u = pressFx(sc)
 		tap(b, cb, d, u)
@@ -632,11 +1167,13 @@ function Nova.CreateWindow(a, b)
 		local c = new("Frame", { Size = size, Position = pos, BorderSizePixel = 0, Parent = parent })
 		bind(c, "BackgroundColor3", "card2")
 		corner(c, "rCtl")
+		Gl.glass(c, "rCtl", "frame", "wellA")
 		local ind = new("Frame", {
 			Size = UDim2.new(1 / n, -4, 1, -4), Position = UDim2.new((sel - 1) / n, 2, 0, 2), BorderSizePixel = 0, Parent = c,
 		})
 		bind(ind, "BackgroundColor3", "seg")
 		corner(ind, "rCtl")
+		Gl.glass(ind, "rCtl", "frame", "segA")
 		local ups, obj = {}, {}
 		for i, name in ipairs(opts) do
 			local b = new("TextButton", {
@@ -737,6 +1274,7 @@ function Nova.CreateWindow(a, b)
 		})
 		bind(card, "BackgroundColor3", "card")
 		corner(card, "rCard")
+		Gl.glass(card, "rCard", "frame", "cardA")
 		new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = card })
 		return { card = card, n = 0, page = page, wrap = wrap, header = h }
 	end
@@ -801,8 +1339,10 @@ function Nova.CreateWindow(a, b)
 			Size = UDim2.fromOffset(46, 26), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), BorderSizePixel = 0, Parent = r,
 		})
 		corner(track)
+		Gl.glass(track, nil, "frame")
 		local knob = new("Frame", { Size = UDim2.fromOffset(22, 22), AnchorPoint = Vector2.new(0, 0.5), BorderSizePixel = 0, Parent = track })
 		corner(knob)
+		Gl.glass(knob, nil, "frame")
 		bind(knob, "BackgroundColor3", "knob")
 		local state, pressed = o.Default and true or false, false
 		local upd = bind(track, "BackgroundColor3", function() return state and Th.on or Th.off end)
@@ -899,14 +1439,17 @@ function Nova.CreateWindow(a, b)
 		})
 		bind(track, "BackgroundColor3", "off")
 		corner(track)
+		Gl.glass(track, nil, "frame")
 		local fill = new("Frame", { Size = UDim2.fromScale(0, 1), BorderSizePixel = 0, Parent = track })
 		bind(fill, "BackgroundColor3", "accent")
 		corner(fill)
+		Gl.glass(fill, nil, "frame")
 		local knob = new("Frame", {
 			Size = UDim2.fromOffset(22, 22), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), BorderSizePixel = 0, Parent = track,
 		})
 		bind(knob, "BackgroundColor3", "knob")
 		corner(knob)
+		Gl.glass(knob, nil, "frame")
 		new("UIStroke", { Thickness = 1, Color = Color3.new(0, 0, 0), Transparency = 0.85, Parent = knob })
 		local value = math.clamp(o.Default or min, min, max)
 		local raw, startRaw = value, value
@@ -961,6 +1504,7 @@ function Nova.CreateWindow(a, b)
 		})
 		bind(box, "BackgroundColor3", "card2")
 		corner(box, "rCtl")
+		Gl.glass(box, "rCtl", "frame", "wellA")
 		local value = math.clamp(o.Default or min, min, max)
 		local lbl = text(box, tostring(value), 14, Enum.FontWeight.SemiBold, "text", { TextXAlignment = Enum.TextXAlignment.Center })
 		local function setValue(nv, silent)
@@ -1165,6 +1709,7 @@ function Nova.CreateWindow(a, b)
 		bind(tb, "TextColor3", "text")
 		bind(tb, "PlaceholderColor3", "sub")
 		corner(tb, "rCtl")
+		Gl.glass(tb, "rCtl", "edge", "wellA")
 		new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), Parent = tb })
 		local st = new("UIStroke", { Thickness = 1.5, Transparency = 1, Parent = tb })
 		bind(st, "Color", "accent")
@@ -1224,6 +1769,7 @@ function Nova.CreateWindow(a, b)
 		local fill = new("Frame", { Size = UDim2.fromScale(0, 1), BorderSizePixel = 0, Parent = bar })
 		bind(fill, "BackgroundColor3", "accent")
 		corner(fill)
+		Gl.glass(fill, nil, "frame")
 		local nv = numberMotion(0, function(v)
 			fill.Size = UDim2.fromScale(v, 1)
 			pct.Text = math.floor(v * 100 + 0.5) .. "%"
@@ -1397,6 +1943,7 @@ function Nova.CreateWindow(a, b)
 		})
 		bind(btn, "BackgroundColor3", "card2")
 		corner(btn, "rCtl")
+		Gl.glass(btn, "rCtl", "edge", "wellA")
 		local kl = text(btn, "None", 12, Enum.FontWeight.SemiBold, "sub", { TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd })
 		local st = new("UIStroke", { Thickness = 1.5, Transparency = 1, Parent = btn })
 		bind(st, "Color", "accent")
@@ -1526,8 +2073,10 @@ function Nova.CreateWindow(a, b)
 		new("UIScale", { Scale = userScale, Parent = f })
 		bind(f, "BackgroundColor3", "card")
 		corner(f, "rCard")
+		Gl.glass(f, "rCard", "group", "notA")
 		local fs = new("UIStroke", { Thickness = 1, Transparency = 0.4, Parent = f })
 		bind(fs, "Color", "line")
+		Gl.noStroke(fs)
 		local k = NOTIF_KINDS[kind or ""]
 		local icon = new("Frame", { Size = UDim2.fromOffset(32, 32), Position = UDim2.fromOffset(12, 13), BorderSizePixel = 0, Parent = f })
 		if k then bind(icon, "BackgroundColor3", k.color) else bind(icon, "BackgroundColor3", "accent") end
@@ -1695,8 +2244,11 @@ function Nova.CreateWindow(a, b)
 	})
 	bind(pill, "BackgroundColor3", "bg")
 	corner(pill)
+	Gl.glass(pill, nil, "group", "pillA")
+	RGE.attach(pill)
 	local pst = new("UIStroke", { Thickness = 1, Transparency = 0.3, Parent = pill })
 	bind(pst, "Color", "line")
+	Gl.noStroke(pst)
 	local pillScale = new("UIScale", { Parent = pill })
 	local dot = new("Frame", { Size = UDim2.fromOffset(8, 8), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 14, 0.5, 0), BorderSizePixel = 0, Parent = pill })
 	bind(dot, "BackgroundColor3", "on")
@@ -2012,7 +2564,7 @@ function Nova.CreateWindow(a, b)
 
 		local box = new("CanvasGroup", {
 			Size = UDim2.fromOffset(W, H), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(cx, v.Y + H * ds / 2 + 30),
-			BackgroundTransparency = QS.boxAlpha / 100, GroupTransparency = 1, ZIndex = 30, Parent = gui,
+			BackgroundTransparency = math.min(1, QS.boxAlpha / 100 + Th.boxA), GroupTransparency = 1, ZIndex = 30, Parent = gui,
 		})
 		bind(box, "BackgroundColor3", "bg")
 		if QS.radius > 0 then
@@ -2022,6 +2574,9 @@ function Nova.CreateWindow(a, b)
 		end
 		local bst = new("UIStroke", { Thickness = 1, Transparency = 0.3, Parent = box })
 		bind(bst, "Color", "line")
+		Gl.noStroke(bst)
+		Gl.glass(box, QS.radius > 0 and UDim.new(0, QS.radius) or "rWin", "group")
+		RGE.attach(box)
 		local boxScale = new("UIScale", { Scale = 0.92 * ds, Parent = box })
 
 		text(box, "QUICK ACCESS", 11, Enum.FontWeight.SemiBold, "sub", { Position = UDim2.fromOffset(16, 10), Size = UDim2.new(0.6, 0, 0, 16) })
@@ -2292,6 +2847,7 @@ function Nova.CreateWindow(a, b)
 	})
 	bind(dotsBtn, "BackgroundColor3", "card2")
 	corner(dotsBtn)
+	Gl.glass(dotsBtn, nil, "edge", "wellA")
 	for k = 0, 2 do
 		local d = new("Frame", { Size = UDim2.fromOffset(4, 4), Position = UDim2.fromOffset(7 + k * 6, 13), BorderSizePixel = 0, Parent = dotsBtn })
 		bind(d, "BackgroundColor3", "sub")
@@ -2309,8 +2865,10 @@ function Nova.CreateWindow(a, b)
 	})
 	bind(pop, "BackgroundColor3", "card")
 	corner(pop, "rCard")
+	Gl.glass(pop, "rCard", "group", "popA")
 	local popStroke = new("UIStroke", { Thickness = 1, Transparency = 0.3, Parent = pop })
 	bind(popStroke, "Color", "line")
+	Gl.noStroke(popStroke)
 	local popScale = new("UIScale", { Scale = 0.85, Parent = pop })
 	local popHl = hlFrame(pop)
 	text(pop, "Settings", 14, Enum.FontWeight.Medium, "text", { Position = UDim2.fromOffset(16, 0), Size = UDim2.new(1, -32, 1, 0) })
@@ -2605,7 +3163,7 @@ function Nova.CreateWindow(a, b)
 		do
 			-- appearance --------------------------------------------------------
 			local a = Section(Q, "Appearance")
-			Segmented(a, { Options = { "iOS", "ColorOS" }, Default = cfg.style, Flag = "_nova.style",
+			Segmented(a, { Options = { "Glass", "iOS", "ColorOS" }, Default = cfg.style, Flag = "_nova.style2",
 				Callback = function(n) cfg.style = n; buildTheme(); applyTheme(true) end })
 			Segmented(a, { Options = { "Dark", "Light" }, Default = cfg.mode, Flag = "_nova.mode",
 				Callback = function(n) cfg.mode = n; buildTheme(); applyTheme(true) end })
@@ -2614,6 +3172,10 @@ function Nova.CreateWindow(a, b)
 			regFlag("_nova.accent", "color", function() return cfg.accent end, function(c) accentPicker.Set(c) end)
 			Slider(a, { Name = "Transparency", Min = 0, Max = 40, Default = 4, Step = 1, Suffix = "%", Flag = "_nova.transparency",
 				Callback = function(v) win.BackgroundTransparency = v / 100 end })
+			Toggle(a, { Name = "Real glass (window + Quick Access)", Default = true, Flag = "_nova.realGlass",
+				Callback = function(v) RGE.setEnabled(v) end })
+			Slider(a, { Name = "Glass frost", Min = 0, Max = 100, Default = 60, Step = 5, Suffix = "%", Flag = "_nova.glassFrost",
+				Callback = function(v) RGE.setFrost(v / 100) end })
 
 			-- size --------------------------------------------------------------
 			local sz = Section(Q, "Size")
@@ -2799,6 +3361,7 @@ function Nova.CreateWindow(a, b)
 					bind(b, "BackgroundColor3", "card2")
 					bind(b, "TextColor3", key or "accent")
 					corner(b, "rCtl")
+					Gl.glass(b, "rCtl", "edge", "wellA")
 					local sc = new("UIScale", { Parent = b })
 					tap(b, fn, function() tw(sc, 0.08, { Scale = 0.86 }) end, function() tw(sc, 0.25, { Scale = 1 }, E.outBack) end)
 				end
@@ -2910,6 +3473,7 @@ function Nova.CreateWindow(a, b)
 		})
 		bind(c, "BackgroundColor3", "card2")
 		corner(c, "rCtl")
+		Gl.glass(c, "rCtl", "frame", "wellA")
 		tabBar.frame = c
 		local sf = new("ScrollingFrame", {
 			Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0,
@@ -2924,6 +3488,7 @@ function Nova.CreateWindow(a, b)
 		local ind = new("Frame", { BorderSizePixel = 0, ZIndex = 1, Parent = sf })
 		bind(ind, "BackgroundColor3", "seg")
 		corner(ind, "rCtl")
+		Gl.glass(ind, "rCtl", "frame", "segA")
 		local sel = curPage
 		local function indPos(i)
 			return scroll and UDim2.fromOffset((i - 1) * MINW + 2, 2) or UDim2.new((i - 1) / n, 2, 0, 2)
@@ -3313,7 +3878,15 @@ function Nova.CreateWindow(a, b)
 		local f = flags[name]
 		if f then f.set(v) end
 	end
-	function Window:SetStyle(s) setFlag("_nova.style", s) end
+	function Window:SetStyle(s) setFlag("_nova.style2", s) end
+	function Window:SetRealGlass(on) setFlag("_nova.realGlass", on and true or false) end
+	function Window:SetGlassFrost(percent) setFlag("_nova.glassFrost", percent) end
+	-- "real" | "simulated (reason)" : which Glass engine is drawing right now
+	function Window:GetGlassEngine()
+		if cfg.style ~= "Glass" then return "off (style is " .. tostring(cfg.style) .. ")" end
+		if RGE.active() then return "real" end
+		return "simulated (" .. (RGE.failed or (RGE.supported == false and "EditableImage unavailable") or (not RGE.enabled and "turned off") or "n/a") .. ")"
+	end
 	function Window:SetMode(m) setFlag("_nova.mode", m) end
 	function Window:SetAccent(c) setFlag("_nova.accent", c) end
 	function Window:SetWindowSize(p) setFlag("_nova.windowSize", p) end

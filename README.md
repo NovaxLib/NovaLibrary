@@ -83,7 +83,7 @@ Long-form options: `Name, Default, Flag, Callback, Quick, Icon, Min, Max, Step, 
 ```lua
 Nova:CreateWindow({
 	Title = "My Hub",              -- or Name
-	Style = "iOS",                 -- "iOS" | "ColorOS"
+	Style = "Glass",               -- "Glass" (default) | "iOS" | "ColorOS"
 	Mode = "Dark",                 -- "Dark" | "Light"
 	Accent = Color3.fromRGB(10,132,255),
 	ToggleKey = Enum.KeyCode.RightShift,  -- false to disable
@@ -108,12 +108,21 @@ Nova:CreateWindow({
 | `:SaveConfig(n) :LoadConfig(n) :DeleteConfig(n) :ListConfigs()` | |
 | `:LoadConfiguration()` | load the auto config and start auto-saving |
 | `:SetStyle() :SetMode() :SetAccent() :SetWindowSize(pct) :SetDPI(pct)` | |
+| `:SetRealGlass(bool) :SetGlassFrost(0-100) :GetGlassEngine()` | real glass on/off, frost amount, which engine is drawing ("real" or "simulated (reason)") |
 | `.Flags` | `ui.Flags["God mode"]`, `ui.Flags.speed = 50` |
 | `.Settings` | `ui.Settings:Section("My hub")` adds to the built-in Settings page |
 
 ## Built in (⋯ → Settings)
 
 Appearance, **Window size** (scales the whole menu), **DPI** (scales only what is inside it), animation speed, menu key, configs (save / load / delete / auto-load), menu open / close gestures, Quick Access gesture and picker look. All of it is saved in your configs.
+
+## Glass style
+
+`Style = "Glass"` (the default) is a translucent liquid-glass look: tinted panes, bright specular edges, soft sheen.
+
+On top of that there is an optional **real glass engine** for the main window and the Quick Access box and pill. Roblox has no screen-read API, so the engine rebuilds the 3D world behind the pane with raycasts into an `EditableImage`, bends it with a liquid lens (strong at the rim, gentle ripple inside), frosts it (default 60%, Settings > Appearance > Glass frost) and draws the pane edge with the engine. It only sees the 3D world, not other GUI or textures.
+
+It switches itself off and the simulated look takes over when `EditableImage` is unavailable, when a frame costs more than about 16 ms for a second and a half while the view moves, or after any error. `Window:GetGlassEngine()` tells you which one is active; the Settings toggle "Real glass" turns it off or back on.
 
 ## Quick Access
 
