@@ -98,7 +98,7 @@ local M = {
 		fresnel = 0.2, glare = 0.45, lightX = -0.62, lightY = -0.78,   -- rim light
 		depthK = 0.3,             -- lens depth as a fraction of the short side (cap 44 px at the default)
 		pixels = 1500,            -- image pixel budget per pane (quality)
-		live = 2, idleMs = 3.0,   -- while still: 0 off, 1 smart (static scenes polled cheaply), 2 always; ms/frame of rays
+		loop = 1, poke = 0, live = 2, idleMs = 3.0,   -- while still: 0 off, 1 smart (static scenes polled cheaply), 2 always; ms/frame of rays
 		tint = 0.40,              -- opacity of the dark tint behind the text (0 = none)
 		ctl = 30,                 -- how transparent buttons/toggles/cards are (0..100)
 		gloss = 100, edge = 100,  -- liquid gloss on controls, edge light strength (percent)
@@ -400,8 +400,9 @@ function M.status()
 	local p
 	for _, q in ipairs(M.panes) do if q.G and paneVisible(q.obj) then p = q; break end end
 	if not p then return "no visible glass pane" end
-	return string.format("%s %s | rays %d hot %d | act %.1f | build %.1f ms | #%d/%d", M.active() and "real" or "SIM", tostring(p.mode),
-		p.rays or 0, p.nhot or 0, p.act or 0, p.buildMs or 0, M.steps or 0, p.writes or 0)
+	return string.format("%s %s | hz %d wr/s %d rays/s %d mov/s %d | hot %d act %.1f | build %.1f ms | loop %d poke %d live %d",
+		M.active() and "real" or "SIM", tostring(p.mode), M.hz or 0, M.wps or 0, M.rps or 0, M.mvs or 0,
+		p.nhot or 0, p.act or 0, p.buildMs or 0, M.tune.loop, M.tune.poke, M.tune.live)
 end
 
 local conn
@@ -515,6 +516,8 @@ local function doPane(p, cam, share)
 			if liveStep and n > 0 then p.act = (p.act or 1) * 0.7 + (dsum / n) * 0.3 end
 			p.settle = math.max(0, p.settle - n)
 			p.rays = n
+			M.rc = (M.rc or 0) + n
+			if moving then M.mc = (M.mc or 0) + 1 end
 			p.prevDir = cam:ViewportPointToRay(center.X, center.Y).Direction
 			if not (liveStep and not dirty and CFG.live == 1 and (p.act or 1) < 0.25 and p.nhot == 0 and p.frameN % 8 ~= 0) then
 				local t1 = os.clock()
@@ -523,6 +526,8 @@ local function doPane(p, cam, share)
 				p.frostVer = FROST_VER
 				p.buildMs = (os.clock() - t1) * 1000
 				p.writes = (p.writes or 0) + 1
+				M.wc = (M.wc or 0) + 1
+				if M.tune.poke == 1 and p.img then p.pk = not p.pk; p.img.ImageTransparency = p.pk and 0.004 or 0 end
 			end
 		end
 	return mv
@@ -543,6 +548,12 @@ local function step(dt)
 	if not cam then return end
 	M.steps = (M.steps or 0) + 1
 	local t0 = os.clock()
+	M.hb = (M.hb or 0) + 1
+	if t0 - (M.tw or t0) >= 1 then
+		local el = t0 - M.tw
+		M.hz, M.wps, M.rps, M.mvs = M.hb / el, (M.wc or 0) / el, (M.rc or 0) / el, (M.mc or 0) / el
+		M.hb, M.wc, M.rc, M.mc, M.tw = 0, 0, 0, 0, t0
+	elseif not M.tw then M.tw = t0 end
 	sun, amb = Lighting:GetSunDirection(), Lighting.Ambient
 	local share = 1 / #vis
 	local anyMoving = false
@@ -568,7 +579,7 @@ function M.attach(obj)
 	local p = { obj = obj }
 	M.panes[#M.panes + 1] = p
 	if not conn then
-		conn = RunService.Heartbeat:Connect(function(dt)
+		local function run(dt)
 			local ok, err = pcall(step, dt)
 			if not ok then
 				M.failed = "error: " .. tostring(err)
@@ -576,7 +587,9 @@ function M.attach(obj)
 				setActive()
 				pcall(warn, "[NovaUI] Real glass switched off (" .. M.failed .. "). Using the simulated Glass look.")
 			end
-		end)
+		end
+		conn = RunService.Heartbeat:Connect(function(dt) if M.tune.loop == 1 then run(dt) end end)
+		M.conn2 = RunService.RenderStepped:Connect(function(dt) if M.tune.loop == 2 then run(dt) end end)
 	end
 	return p
 end
@@ -3309,6 +3322,10 @@ function Nova.CreateWindow(a, b)
 			GS("Control gloss", 0, 200, 100, 10, "%", "gloss", function(v) RGE.set("gloss", v) end)
 			Segmented(glassSec, { Options = { "Low", "Balanced", "High" }, Default = "Balanced", Flag = "_nova.g_quality",
 				Callback = function(n) RGE.set("pixels", n == "Low" and 700 or (n == "High" and 3000 or 1500), true) end })
+			Segmented(glassSec, { Options = { "Heartbeat", "RenderStepped" }, Default = "Heartbeat", Flag = "_nova.g_loop",
+				Callback = function(n) RGE.set("loop", n == "Heartbeat" and 1 or 2) end })
+			Toggle(glassSec, { Name = "Force redraw (test)", Default = false, Flag = "_nova.g_poke",
+				Callback = function(v) RGE.set("poke", v and 1 or 0) end })
 			GS("Live refresh budget", 0.5, 6, 3, 0.5, " ms", "idlems", function(v) RGE.set("idleMs", v) end)
 			GS("Moving refresh budget", 1, 8, 2, 0.5, " ms", "movems", function(v) RGE.rayMsMoving = v end)
 			Button(glassSec, { Name = "Reset liquid glass to defaults", Callback = function()
