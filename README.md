@@ -120,7 +120,7 @@ Appearance, **Window size** (scales the whole menu), **DPI** (scales only what i
 
 `Style = "Glass"` (the default) is a translucent liquid-glass look: tinted panes, bright specular edges, soft sheen.
 
-On top of that there is an optional **real glass engine** for the main window and the Quick Access box and pill. Roblox has no screen-read API, so the engine rebuilds the 3D world behind the pane with raycasts into an `EditableImage`, bends it with a liquid lens (strong at the rim, gentle ripple inside), frosts it (default 60%, Settings > Appearance > Glass frost) and draws the pane edge with the engine. It only sees the 3D world, not other GUI or textures.
+On top of that there is an optional **real glass engine** for the main window and the Quick Access box and pill. Roblox has no screen-read API, so the engine rebuilds the 3D world behind the pane with raycasts into an `EditableImage`, bends it with a liquid lens (strong at the rim, gentle ripple inside), frosts it (default 10%, Settings > Appearance > Glass frost) and draws the pane edge with the engine. It only sees the 3D world, not other GUI or textures.
 
 It updates in real time: while the camera moves it scrolls the cached backdrop and corrects it with rays, and while everything is still it keeps refreshing every frame, aimed first at cells next to anything that changed so moving objects are tracked closely (Settings: Live update Off / Smart / Always; Smart polls a fully static scene cheaply).
 
@@ -146,3 +146,6 @@ Drag vertically on the white line at the screen edge: a centered picker appears,
 - Needs `game:HttpGet` + `loadstring` (executors). Config files need `writefile`; without it configs stay in memory.
 - Rayfield's loading screen, key system and icons are accepted and ignored.
 
+
+## Standalone liquid glass demo
+`examples/LiquidGlass_Demo.lua` is the standalone LocalScript the library glass was tuned from: clear 100% glass (3 px grid cells, linear bilinear sampling), optional frost slider (default 0 in the demo), iOS-style glass slider, multi-touch sliders and a scrollable settings panel. The library now uses the same grid and sampling, with frost 10% by default.

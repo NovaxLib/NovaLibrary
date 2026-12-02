@@ -1,5 +1,5 @@
 --[[
-	NOVA UI LIBRARY  v2.2  (spec-driven rebuild + Liquid Glass style, simulated + real refraction)
+	NOVA UI LIBRARY  v2.6  (spec-driven rebuild + Liquid Glass style, simulated + real refraction)
 	Touch-first UI library for Roblox (iOS / ColorOS look).  License: MIT
 
 	LOAD
@@ -84,7 +84,7 @@ local AssetService = game:GetService("AssetService")
 local Lighting = game:GetService("Lighting")
 local Workspace, RunService = game:GetService("Workspace"), game:GetService("RunService")
 local M = {
-	frost = 0.6,              -- 0 liquid .. 1 full frost (default 60%)
+	frost = 0.1,              -- 0 clear liquid .. 1 full frost (default 10%)
 	enabled = true,           -- user switch (Settings > Appearance > Real glass)
 	supported = nil,          -- nil until probed
 	failed = nil,             -- reason string when the governor switched it off
@@ -97,7 +97,7 @@ local M = {
 		refract = 1.1, zoom = 0.96, ripple = 2.2, aberration = 0.06,   -- liquid lens
 		fresnel = 0.2, glare = 0.45, lightX = -0.62, lightY = -0.78,   -- rim light
 		depthK = 0.3,             -- lens depth as a fraction of the short side (cap 44 px at the default)
-		pixels = 3000,            -- image pixel budget per pane (quality)
+		pixels = 6400,            -- image pixel budget per pane (quality; 6400 = 3x3 screen px per image px on a 300x190 pane)
 		loop = 2, poke = 1, live = 2, idleMs = 4.0,   -- while still: 0 off, 1 smart (static scenes polled cheaply), 2 always; ms/frame of rays
 		tint = 0.40,              -- opacity of the dark tint behind the text (0 = none)
 		ctl = 30,                 -- how transparent buttons/toggles/cards are (0..100)
@@ -126,7 +126,7 @@ local function newGeometry(P)
 		local fx = math.min(gw - 1, math.max(0, qx / W * (gw - 1)))
 		local fy = math.min(gh - 1, math.max(0, qy / H * (gh - 1)))
 		local x0, y0 = math.min(floor(fx), gw - 2), math.min(floor(fy), gh - 2)
-		local tx, ty = smooth(fx - x0), smooth(fy - y0)
+		local tx, ty = fx - x0, fy - y0   -- linear bilinear weights (smoothstep made the grid visible as cubes)
 		return y0 * gw + x0 + 1, (1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty
 	end
 	for oy = 0, oh - 1 do
@@ -332,7 +332,7 @@ local function build(p)
 	if W < 24 or H < 16 then return false end
 	local minD = math.min(W, H)
 	local P = { W = W, H = H, R = radiusPx(obj, minD), T = math.clamp(minD * CFG.depthK, 8, 44 * CFG.depthK / 0.3),
-		cell = math.max(4, math.ceil(math.max(W, H) / 56)), S = math.clamp(math.ceil(math.sqrt(W * H / CFG.pixels)), 2, 14) }
+		cell = math.max(3, math.ceil(math.max(W, H) / 100)), S = math.clamp(math.ceil(math.sqrt(W * H / CFG.pixels)), 2, 14) }
 	local ok, G = pcall(newGeometry, P)
 	if not ok then return false end
 	local keep = p.G and p.ei and p.G.ow == G.ow and p.G.oh == G.oh and p.gw == G.gw and p.gh == G.gh
@@ -3315,7 +3315,7 @@ function Nova.CreateWindow(a, b)
 				task.delay(0.5, pollStatus)
 			end
 			task.delay(0.5, pollStatus)
-			GS("Frost (icy blur)", 0, 100, 60, 5, "%", "frost", function(v) RGE.setFrost(v / 100) end)
+			GS("Frost (icy blur)", 0, 100, 10, 5, "%", "frost", function(v) RGE.setFrost(v / 100) end)
 			GS("Refraction strength", 0, 200, 110, 5, "%", "refract", function(v) RGE.set("refract", v / 100, true) end)
 			GS("Lens depth", 40, 200, 100, 5, "%", "depth", function(v) RGE.set("depthK", 0.3 * v / 100, true) end)
 			GS("Lens zoom", 85, 105, 96, 1, "%", "zoom", function(v) RGE.set("zoom", v / 100, true) end)
@@ -3327,7 +3327,7 @@ function Nova.CreateWindow(a, b)
 			GS("Control transparency", 0, 100, 30, 5, "%", "ctl", function(v) RGE.set("ctl", v) end)
 			GS("Control gloss", 0, 200, 100, 10, "%", "gloss", function(v) RGE.set("gloss", v) end)
 			Segmented(glassSec, { Options = { "Low", "Balanced", "High" }, Default = "High", Flag = "_nova.g_quality",
-				Callback = function(n) RGE.set("pixels", n == "Low" and 700 or (n == "High" and 3000 or 1500), true) end })
+				Callback = function(n) RGE.set("pixels", n == "Low" and 700 or (n == "High" and 6400 or 1500), true) end })
 			Segmented(glassSec, { Options = { "Heartbeat", "RenderStepped" }, Default = "RenderStepped", Flag = "_nova.g_loop",
 				Callback = function(n) RGE.set("loop", n == "Heartbeat" and 1 or 2) end })
 			Toggle(glassSec, { Name = "Force redraw", Default = true, Flag = "_nova.g_poke",
