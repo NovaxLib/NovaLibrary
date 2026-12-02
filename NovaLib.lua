@@ -449,7 +449,11 @@ local function doPane(p, cam, share)
 				p.accX, p.accY = p.accX - nx * cellW, p.accY - ny * cellH
 				p.nstale = shiftGrid(p.grid, p.tmp, gw, gh, nx, ny, p.stale, p.nstale)
 			end
-			p.lastCF, p.lastPos, p.movingFrames, p.settle = cf, pos, 6, total * 2
+			-- camera POSITION change (walking, panning): the rotation-only grid shift cannot predict parallax, so everything must be
+			-- re-sampled. Flag it so this frame set gets a bigger ray budget and a faster blend (tilt keeps the cheap path).
+			local moved = (cf.Position - p.lastCF.Position).Magnitude > 0.002
+			p.trans = moved and 10 or (p.trans or 0)
+			p.lastCF, p.lastPos, p.movingFrames, p.settle = cf, pos, moved and 10 or 6, total * 2
 		end
 		p.lastW = W
 		local fv = M.frost
@@ -473,10 +477,12 @@ local function doPane(p, cam, share)
 		if work then
 			local moving = p.movingFrames > 0
 			if moving then p.movingFrames = p.movingFrames - 1 end
+			local trans = moving and (p.trans or 0) > 0
+			if moving then p.trans = math.max(0, (p.trans or 0) - 1) end
 			if moving or (liveStep and ((p.act or 1) >= 0.25 or p.nhot > 0 or CFG.live == 2)) then mv = true end
-			local ms = moving and M.rayMsMoving or (liveStep and (p.nhot > 0 and CFG.idleMs * 1.6 or CFG.idleMs) or M.rayMsStill)
+			local ms = moving and (trans and M.rayMsMoving * 2 or M.rayMsMoving) or (liveStep and (p.nhot > 0 and CFG.idleMs * 1.6 or CFG.idleMs) or M.rayMsStill)
 			local tEnd = os.clock() + ms * share / 1000
-			local bl = moving and M.blendMoving or (liveStep and 0.55 or M.blendStill)
+			local bl = moving and (trans and 0.85 or M.blendMoving) or (liveStep and 0.55 or M.blendStill)
 			local n, dsum = 0, 0
 			local grid, stale = p.grid, p.stale
 			local order, norder = p.order, p.norder
