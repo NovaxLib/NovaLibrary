@@ -1,5 +1,5 @@
 --[[
-	NOVA UI LIBRARY  v2.6  (spec-driven rebuild + Liquid Glass style, simulated + real refraction)
+	NOVA UI LIBRARY  v2.6.1  (spec-driven rebuild + Liquid Glass style, simulated + real refraction)
 	Touch-first UI library for Roblox (iOS / ColorOS look).  License: MIT
 
 	LOAD
@@ -480,7 +480,8 @@ local function doPane(p, cam, share)
 			local trans = moving and (p.trans or 0) > 0
 			if moving then p.trans = math.max(0, (p.trans or 0) - 1) end
 			if moving or (liveStep and ((p.act or 1) >= 0.25 or p.nhot > 0 or CFG.live == 2)) then mv = true end
-			local ms = moving and (trans and M.rayMsMoving * 2 or M.rayMsMoving) or (liveStep and (p.nhot > 0 and CFG.idleMs * 1.6 or CFG.idleMs) or M.rayMsStill)
+			local cellK = math.min(1.5, math.max(1, total / 3000))   -- finer grids have more cells: give the ray budget a bit more (capped, the governor still guards frame time)
+			local ms = moving and (trans and M.rayMsMoving * 2 or M.rayMsMoving) * cellK or (liveStep and (p.nhot > 0 and CFG.idleMs * 1.6 or CFG.idleMs) or M.rayMsStill * cellK)
 			local tEnd = os.clock() + ms * share / 1000
 			local bl = moving and (trans and 0.85 or M.blendMoving) or (liveStep and 0.55 or M.blendStill)
 			local n, dsum = 0, 0
@@ -500,7 +501,8 @@ local function doPane(p, cam, share)
 				local i = c + 1
 				local r, g, b = sampleWorld(cam, pos.X + gx * cellW, pos.Y + gy * cellH)
 				local o, og, ob = grid.r[i], grid.g[i], grid.b[i]
-				local k = kind == 1 and 1 or (kind == 2 and 0.9 or bl)
+				-- repaint pass (view just stopped): replace the cell outright. Blending 70% left a ghost of the shifted, wrongly predicted image, which looked like refraction at the wrong height.
+				local k = kind == 1 and 1 or (kind == 2 and 0.9 or ((not moving and not liveStep) and 1 or bl))
 				local d = (abs(r - o) + abs(g - og) + abs(b - ob)) / 3
 				dsum = dsum + d
 				if d > 8 and kind ~= 1 then
