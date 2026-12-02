@@ -88,7 +88,7 @@ local M = {
 	enabled = true,           -- user switch (Settings > Appearance > Real glass)
 	supported = nil,          -- nil until probed
 	failed = nil,             -- reason string when the governor switched it off
-	rayMsMoving = 2.0,        -- ms/frame of raycasts while the view moves (split between visible panes)
+	rayMsMoving = 3.0,        -- ms/frame of raycasts while the view moves (split between visible panes)
 	rayMsStill = 8.0,         -- ms/frame burst right after the view stops (repaint finishes in a few frames)
 	limitMs = 16,             -- governor: if a moving frame costs more than this on average for ~1.5 s, real glass turns itself off
 	blendMoving = 0.6, blendStill = 0.7,
@@ -97,8 +97,8 @@ local M = {
 		refract = 1.1, zoom = 0.96, ripple = 2.2, aberration = 0.06,   -- liquid lens
 		fresnel = 0.2, glare = 0.45, lightX = -0.62, lightY = -0.78,   -- rim light
 		depthK = 0.3,             -- lens depth as a fraction of the short side (cap 44 px at the default)
-		pixels = 1500,            -- image pixel budget per pane (quality)
-		loop = 1, poke = 0, live = 2, idleMs = 3.0,   -- while still: 0 off, 1 smart (static scenes polled cheaply), 2 always; ms/frame of rays
+		pixels = 3000,            -- image pixel budget per pane (quality)
+		loop = 2, poke = 1, live = 2, idleMs = 4.0,   -- while still: 0 off, 1 smart (static scenes polled cheaply), 2 always; ms/frame of rays
 		tint = 0.40,              -- opacity of the dark tint behind the text (0 = none)
 		ctl = 30,                 -- how transparent buttons/toggles/cards are (0..100)
 		gloss = 100, edge = 100,  -- liquid gloss on controls, edge light strength (percent)
@@ -3320,14 +3320,14 @@ function Nova.CreateWindow(a, b)
 			GS("Window tint", 0, 80, 40, 2, "%", "tint", function(v) RGE.set("tint", v / 100) end)
 			GS("Control transparency", 0, 100, 30, 5, "%", "ctl", function(v) RGE.set("ctl", v) end)
 			GS("Control gloss", 0, 200, 100, 10, "%", "gloss", function(v) RGE.set("gloss", v) end)
-			Segmented(glassSec, { Options = { "Low", "Balanced", "High" }, Default = "Balanced", Flag = "_nova.g_quality",
+			Segmented(glassSec, { Options = { "Low", "Balanced", "High" }, Default = "High", Flag = "_nova.g_quality",
 				Callback = function(n) RGE.set("pixels", n == "Low" and 700 or (n == "High" and 3000 or 1500), true) end })
-			Segmented(glassSec, { Options = { "Heartbeat", "RenderStepped" }, Default = "Heartbeat", Flag = "_nova.g_loop",
+			Segmented(glassSec, { Options = { "Heartbeat", "RenderStepped" }, Default = "RenderStepped", Flag = "_nova.g_loop",
 				Callback = function(n) RGE.set("loop", n == "Heartbeat" and 1 or 2) end })
-			Toggle(glassSec, { Name = "Force redraw (test)", Default = false, Flag = "_nova.g_poke",
+			Toggle(glassSec, { Name = "Force redraw", Default = true, Flag = "_nova.g_poke",
 				Callback = function(v) RGE.set("poke", v and 1 or 0) end })
-			GS("Live refresh budget", 0.5, 6, 3, 0.5, " ms", "idlems", function(v) RGE.set("idleMs", v) end)
-			GS("Moving refresh budget", 1, 8, 2, 0.5, " ms", "movems", function(v) RGE.rayMsMoving = v end)
+			GS("Live refresh budget", 0.5, 6, 4, 0.5, " ms", "idlems", function(v) RGE.set("idleMs", v) end)
+			GS("Moving refresh budget", 1, 8, 3, 0.5, " ms", "movems", function(v) RGE.rayMsMoving = v end)
 			Button(glassSec, { Name = "Reset liquid glass to defaults", Callback = function()
 				for _, f in ipairs(resetters) do f() end
 			end })
